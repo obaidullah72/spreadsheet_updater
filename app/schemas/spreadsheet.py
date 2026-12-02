@@ -36,6 +36,7 @@ class SourceSelection(BaseModel):
 
 class PreviewQuery(SourceSelection):
     limit: int = Field(default=20, ge=0, le=1000)
+    offset: int = Field(default=0, ge=0)
 
 
 class RegisterRequest(SourceSelection):

@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from pydantic import ValidationError
 from googleapiclient.errors import HttpError
 from httpx import ASGITransport, AsyncClient
 from httplib2 import Response
@@ -74,6 +75,19 @@ def test_csv_registration_and_preview(app, csv_path):
     assert request(app, "GET", "/preview", params={"limit": 0}).json()["rows"] == []
     assert csv_path.read_bytes() == original
     assert list(csv_path.parent.iterdir()) == [csv_path]
+
+
+def test_preview_pages_beyond_first_thousand_records(app, tmp_path):
+    path = tmp_path / "large.csv"
+    path.write_text("id,name\n" + "".join(f"{i},Name\n" for i in range(1200)), encoding="utf-8")
+    response = request(app, "GET", "/preview", params={"source": str(path), "offset": 1000, "limit": 2})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["total_rows"] == 1200
+    assert body["rows"] == [
+        {"row_id": 1002, "values": {"id": "1000", "name": "Name"}},
+        {"row_id": 1003, "values": {"id": "1001", "name": "Name"}},
+    ]
 
 
 def test_excel_update_preserves_styles_formulas_and_other_sheets(app, excel_path):
@@ -268,3 +282,74 @@ def test_google_readback_mismatch_is_unverified(app, google_api):
     assert response.json()["update_status"] == "unverified"
     assert data[1][1] == {"stringValue": "Before"}
     assert request(app, "GET", "/status").json()["last_successful_update"] is None
+
+
+@pytest.mark.parametrize("source_type, sheet_name", [
+    ("xlsx", "Sheet1"),
+    ("csv", None),
+])
+def test_configured_local_source(tmp_path, excel_path, csv_path, source_type, sheet_name):
+    path = excel_path if source_type == "xlsx" else csv_path
+    env = tmp_path / ".env"
+    env.write_text(
+        f"SPREADSHEET_TYPE={source_type}\nSPREADSHEET_PATH={path}\n"
+        f"SPREADSHEET_NAME={sheet_name or ''}\n",
+        encoding="utf-8",
+    )
+    app = create_app(Settings(_env_file=env, allowed_directories=[tmp_path], app_env="test"))
+    preview = request(app, "GET", "/preview")
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["source"] == str(path.resolve())
+    assert preview.json()["sheet_name"] == sheet_name
+    assert patch(app, {"row_id": 2, "values": {"name": "Changed"}}).status_code == 200
+    assert request(app, "GET", "/preview").json()["rows"][0]["values"]["name"] == "Changed"
+    assert request(app, "GET", "/status").json()["last_update_status"] == "success"
+    assert set(tmp_path.iterdir()) == {excel_path, csv_path, env}
+
+
+def test_registration_overrides_configured_source(tmp_path, csv_path, excel_path):
+    app = create_app(Settings(
+        spreadsheet_type="csv", spreadsheet_path=str(csv_path), allowed_directories=[tmp_path],
+    ))
+    assert register(app, excel_path, sheet_name="Missing").status_code == 404
+    assert request(app, "GET", "/status").json()["source_type"] == "csv"
+    assert register(app, excel_path, sheet_name="Sheet1").status_code == 200
+    assert request(app, "GET", "/status").json()["source_type"] == "xlsx"
+    preview = request(app, "GET", "/preview", params={"source": str(csv_path)})
+    assert preview.json()["source_type"] == "csv"
+    assert request(app, "GET", "/status").json()["source_type"] == "xlsx"
+
+
+def test_missing_configured_local_source_is_not_created(tmp_path):
+    path = tmp_path / "missing.csv"
+    app = create_app(Settings(
+        spreadsheet_type="csv", spreadsheet_path=str(path), allowed_directories=[tmp_path],
+    ))
+    assert request(app, "GET", "/preview").status_code == 404
+    assert patch(app, {"row_id": 2, "values": {"name": "Changed"}}).status_code == 404
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_configured_google_url(google_api):
+    app = create_app(Settings(
+        spreadsheet_type="google_sheets",
+        google_spreadsheet_id="https://docs.google.com/spreadsheets/d/existing-id/edit",
+        google_worksheet_name="Team's Sheet",
+    ))
+    assert request(app, "GET", "/status").json()["accessible"] is True
+    assert request(app, "GET", "/preview").json()["source"] == "existing-id"
+    response = patch(app, {"row_id": 2, "values": {"name": "Changed"}})
+    assert response.status_code == 200, response.text
+    google_api[0].batchUpdate.assert_called_once()
+
+
+@pytest.mark.parametrize("settings, field", [
+    ({"spreadsheet_type": "xlsx"}, "SPREADSHEET_PATH"),
+    ({"spreadsheet_type": "csv", "spreadsheet_path": "data.xlsx"}, "SPREADSHEET_PATH"),
+    ({"spreadsheet_type": "google_sheets"}, "GOOGLE_SPREADSHEET_ID"),
+    ({"spreadsheet_type": "google_sheets", "google_spreadsheet_id": "https://example.com/id"},
+     "GOOGLE_SPREADSHEET_ID"),
+])
+def test_invalid_source_configuration(settings, field):
+    with pytest.raises(ValidationError, match=field):
+        Settings(_env_file=None, **settings)

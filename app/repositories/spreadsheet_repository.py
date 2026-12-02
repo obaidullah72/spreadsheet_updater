@@ -33,10 +33,8 @@ class SpreadsheetRepository:
         with self._lock:
             self._active = source
 
-    def active(self) -> Source:
+    def active(self) -> Source | None:
         with self._lock:
-            if self._active is None:
-                raise SpreadsheetError("No spreadsheet has been registered", 404)
             return self._active
 
     def status(self, source: Source) -> dict:

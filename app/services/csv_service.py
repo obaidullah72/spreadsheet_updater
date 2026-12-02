@@ -60,6 +60,10 @@ def read_csv(path: Path) -> CSVContents:
         if rows and any(len(row) > len(rows[0]) for row in rows[1:]):
             raise SpreadsheetError("CSV contains rows wider than its header")
         return CSVContents(encoding, dialect, rows, records)
+    except PermissionError:
+        raise SpreadsheetError("Spreadsheet file is inaccessible", 403) from None
+    except FileNotFoundError:
+        raise SpreadsheetError("Spreadsheet file does not exist", 404) from None
     except (OSError, UnicodeError, csv.Error):
         raise SpreadsheetError("Could not read CSV data with a supported encoding and delimiter") from None
 

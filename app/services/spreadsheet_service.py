@@ -18,6 +18,7 @@ from app.utils.file_validator import validate_path
 class SpreadsheetService:
     def __init__(self, settings: Settings, repository: SpreadsheetRepository):
         self.settings = settings
+        self.configured_source = settings.configured_source()
         self.repository = repository
         self.local = {SourceType.XLSX: ExcelService(), SourceType.CSV: CSVService()}
         self.google = GoogleSheetsService(settings.google_application_credentials)
@@ -25,7 +26,12 @@ class SpreadsheetService:
     def resolve(self, selection: SourceSelection) -> Source:
         reference = selection.source
         if reference is None:
-            return self.repository.active()
+            active = self.repository.active()
+            if active is not None:
+                return active
+            if self.configured_source is None:
+                raise SpreadsheetError("No spreadsheet has been registered", 404)
+            return self.resolve(self.configured_source)
 
         source_type = selection.source_type
         if source_type is None:
@@ -37,7 +43,8 @@ class SpreadsheetService:
                 if source_type is None:
                     source_type = SourceType.GOOGLE_SHEETS
         if source_type == SourceType.GOOGLE_SHEETS:
-            return Source(source_type, spreadsheet_id(reference), selection.sheet_name or self.settings.default_sheet_name)
+            name = selection.sheet_name or self.settings.google_worksheet_name or self.settings.default_sheet_name
+            return Source(source_type, spreadsheet_id(reference), name)
         if source_type == SourceType.CSV and selection.sheet_name is not None:
             raise SpreadsheetError("CSV files do not have worksheets")
         path = validate_path(reference, "." + source_type, self.settings.allowed_directories)
@@ -58,11 +65,11 @@ class SpreadsheetService:
     def register(self, selection: SourceSelection) -> dict:
         source = self.resolve(selection)
         with self.repository.transaction(source):
-            self.read(source)
+            self.read(source).columns()
             self.repository.register(source)
         return {"success": True, "message": "Existing spreadsheet registered", **source.info()}
 
-    def preview(self, selection: SourceSelection, limit: int) -> dict:
+    def preview(self, selection: SourceSelection, limit: int, offset: int = 0) -> dict:
         source = self.resolve(selection)
         with self.repository.transaction(source):
             table = self.read(source)
@@ -74,24 +81,26 @@ class SpreadsheetService:
             "columns": list(columns),
             "rows": [
                 {"row_id": row + 2, "values": {name: table.value(row, col) for name, col in columns.items()}}
-                for row in range(min(limit, len(table.rows)))
+                for row in range(offset, min(offset + limit, len(table.rows)))
             ],
             "total_rows": len(table.rows),
         }
 
     def status(self) -> dict:
-        source = self.repository.active()
+        source = self.resolve(SourceSelection())
+        access_error = None
         try:
             with self.repository.transaction(source):
-                self.read(source)
+                self.read(source).columns()
                 status = self.repository.status(source)
             accessible = True
-        except SpreadsheetError:
+        except SpreadsheetError as error:
             accessible = False
+            access_error = str(error)
             status = self.repository.status(source)
         return {
-            "success": True, "message": "Registered spreadsheet status retrieved",
-            **source.info(), "accessible": accessible, **status,
+            "success": True, "message": "Spreadsheet status retrieved",
+            **source.info(), "accessible": accessible, "access_error": access_error, **status,
         }
 
     def update(self, request: UpdateRequest) -> dict:

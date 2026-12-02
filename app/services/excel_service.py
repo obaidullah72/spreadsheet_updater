@@ -31,6 +31,10 @@ def open_sheet(path: Path, name: str | None, *, updating: bool = False) -> Itera
         if updating and any("will be removed" in str(notice.message) for notice in notices):
             workbook.close()
             raise SpreadsheetError("Workbook contains Excel features that cannot be preserved", 409)
+    except PermissionError:
+        raise SpreadsheetError("Spreadsheet file is inaccessible", 403) from None
+    except FileNotFoundError:
+        raise SpreadsheetError("Spreadsheet file does not exist", 404) from None
     except (OSError, ValueError, KeyError, IndexError, TypeError, BadZipFile, ParseError, InvalidFileException):
         raise SpreadsheetError("Could not read the Excel workbook", 422) from None
     try:

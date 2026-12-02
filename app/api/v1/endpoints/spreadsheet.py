@@ -26,7 +26,7 @@ def register(payload: RegisterRequest, service: Service) -> dict:
 
 @router.get("/preview")
 def preview(selection: Selection, service: Service) -> dict:
-    return service.preview(selection, selection.limit)
+    return service.preview(selection, selection.limit, selection.offset)
 
 
 @router.patch("/update")

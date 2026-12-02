@@ -27,6 +27,11 @@ curl -fsS http://127.0.0.1:8000/api/v1/health
 | `APP_ENV` | `development` | Set to `production` to require an API key |
 | `DEBUG` | `True` | Application debug setting. Error responses are sanitized in all environments. |
 | `API_V1_PREFIX` | `/api/v1` | Route prefix |
+| `SPREADSHEET_TYPE` | Empty | Default source type: `xlsx`, `csv`, or `google_sheets` |
+| `SPREADSHEET_PATH` | Empty | Existing XLSX or CSV path for the configured local source |
+| `SPREADSHEET_NAME` | Empty | Worksheet title for the configured XLSX source |
+| `GOOGLE_SPREADSHEET_ID` | Empty | Existing spreadsheet ID or Google Sheets URL |
+| `GOOGLE_WORKSHEET_NAME` | Empty | Google worksheet title when the request omits it |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Empty | Local path to the service account JSON file |
 | `DEFAULT_SHEET_NAME` | `Sheet1` | Default worksheet for XLSX and Google Sheets |
 | `ALLOWED_DIRECTORIES` | `["storage"]` | JSON array of allowed local directories |
@@ -34,12 +39,40 @@ curl -fsS http://127.0.0.1:8000/api/v1/health
 
 Relative paths are resolved from the project root when you launch from there. Put your existing XLSX or CSV in an allowed directory or configure the directory that already contains it. The service account running FastAPI needs read access to the file and read and write access to its directory for atomic replacement. Keep allowed directories under trusted OS ownership. Local workbook paths passed to callers are canonical absolute paths. Run behind a TLS reverse proxy for remote access and add `-H "X-API-Key: $API_KEY"` to the example spreadsheet requests when a key is configured.
 
+### Select an existing source in .env
+
+For Excel, use the existing file path and worksheet title.
+
+```dotenv
+SPREADSHEET_TYPE=xlsx
+SPREADSHEET_PATH=storage/existing_data.xlsx
+SPREADSHEET_NAME=Sheet1
+```
+
+For CSV, set the existing file path.
+
+```dotenv
+SPREADSHEET_TYPE=csv
+SPREADSHEET_PATH=storage/existing_data.csv
+```
+
+For Google Sheets, set the existing spreadsheet ID or URL, worksheet title, and key path.
+
+```dotenv
+SPREADSHEET_TYPE=google_sheets
+GOOGLE_SPREADSHEET_ID=https://docs.google.com/spreadsheets/d/YOUR_EXISTING_ID/edit
+GOOGLE_WORKSHEET_NAME=Sheet1
+GOOGLE_APPLICATION_CREDENTIALS=credentials/service-account.json
+```
+
+Restart after editing `.env`. Preview, update, and status use the configured source immediately. A successful API registration overrides it until restart. An explicit source in a preview or update applies only to that request. If `SPREADSHEET_TYPE` is empty, register a source or pass one in the request. The service checks file access and worksheet existence when a request uses the source. Worksheet titles default to `DEFAULT_SHEET_NAME`.
+
 ### Google Sheets setup
 
 1. Enable Google Sheets API in your Google Cloud project.
 2. Create a service account and provide its JSON credentials file to the server through `GOOGLE_APPLICATION_CREDENTIALS`. Keep the key outside the allowed spreadsheet directories and out of version control.
 3. Share the existing spreadsheet with the service account email. Viewer access allows registration and preview. Editor access and any applicable protected-range permissions are required for updates.
-4. Register the spreadsheet URL or ID and specify the worksheet title if it differs from the configured default. An optional `gid` in the URL has no effect on the worksheet selection.
+4. Configure the source in `.env` or register the spreadsheet URL or ID. Select the worksheet by title. An optional `gid` in the URL has no effect on worksheet selection.
 
 The service uses Google Sheets API v4 and its spreadsheets OAuth scope. It submits one batch of `UpdateCells` operations and reads back the cells before reporting success. [Google Sheets batchUpdate reference](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/batchUpdate)
 
@@ -51,9 +84,11 @@ The service uses Google Sheets API v4 and its spreadsheets OAuth scope. It submi
 | POST | `/api/v1/spreadsheet/register` | Check read access and select the active source |
 | GET | `/api/v1/spreadsheet/preview` | Return headers, physical row addresses, and a limited preview |
 | PATCH | `/api/v1/spreadsheet/update` | Validate and apply a batch to existing cells |
-| GET | `/api/v1/spreadsheet/status` | Check the active source's accessibility and latest update outcome |
+| GET | `/api/v1/spreadsheet/status` | Check the registered or configured source's accessibility and latest update outcome |
 
 ### Register and preview
+
+Skip the registration command if you want to use the source selected in `.env`.
 
 ```sh
 curl -fsS -X POST http://127.0.0.1:8000/api/v1/spreadsheet/register \
@@ -65,7 +100,7 @@ curl -fsS 'http://127.0.0.1:8000/api/v1/spreadsheet/preview?limit=5'
 
 Omit `source_type` to infer `xlsx`, `csv`, or `google_sheets` from the reference. For CSV, omit `sheet_name`. For Google Sheets, a valid registration body is `{"source":"https://docs.google.com/spreadsheets/d/YOUR_EXISTING_ID/edit","sheet_name":"Records"}`. Preview and update can also take an explicit `source` with optional `source_type` and `sheet_name` without changing the active registration.
 
-Preview defaults to 20 rows and accepts 0 through 1,000. Row 1 supplies the headers. The first data row has `row_id: 2`. CSV row numbers count logical records, including quoted multiline fields. XLSX and Google Sheets previews count through the last nonempty row, including internal blanks. CSV counts each record following the header. Blank rows cannot be selected for updates.
+Preview defaults to 20 rows and accepts a `limit` from 0 through 1,000. Use a zero-based `offset` to page through the data, for example `?offset=1000&limit=100`. Each page includes the total row count and physical row IDs. Row 1 supplies the headers. The first data row has `row_id: 2`. CSV row numbers count logical records, including quoted multiline fields. XLSX and Google Sheets previews count through the last nonempty row, including internal blanks. CSV counts each record following the header. Blank rows cannot be selected for updates.
 
 ### Update existing records
 

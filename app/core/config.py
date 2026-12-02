@@ -5,18 +5,60 @@ from pathlib import Path
 from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.exceptions import SpreadsheetError
+from app.integrations.google_sheets import spreadsheet_id
+from app.schemas.spreadsheet import SourceSelection, SourceType, Text
+
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_ignore_empty=True, extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env", env_ignore_empty=True, extra="ignore", hide_input_in_errors=True,
+    )
 
     app_name: str = "Spreadsheet Updater"
     app_env: str = "development"
     debug: bool = True
     api_v1_prefix: str = "/api/v1"
+    spreadsheet_type: SourceType | None = None
+    spreadsheet_path: Text | None = None
+    spreadsheet_name: Text | None = None
+    google_spreadsheet_id: Text | None = None
+    google_worksheet_name: Text | None = None
     google_application_credentials: Path | None = None
-    default_sheet_name: str = "Sheet1"
+    default_sheet_name: Text = "Sheet1"
     allowed_directories: list[Path] = [Path("storage")]
     api_key: SecretStr | None = None
+
+    def configured_source(self) -> SourceSelection | None:
+        if self.spreadsheet_type is None:
+            return None
+        if self.spreadsheet_type == SourceType.GOOGLE_SHEETS:
+            return SourceSelection(
+                source_type=self.spreadsheet_type,
+                source=self.google_spreadsheet_id,
+                sheet_name=self.google_worksheet_name,
+            )
+        return SourceSelection(
+            source_type=self.spreadsheet_type,
+            source=self.spreadsheet_path,
+            sheet_name=self.spreadsheet_name if self.spreadsheet_type == SourceType.XLSX else None,
+        )
+
+    @model_validator(mode="after")
+    def validate_source_configuration(self) -> "Settings":
+        if self.spreadsheet_type == SourceType.GOOGLE_SHEETS:
+            if self.google_spreadsheet_id is None:
+                raise ValueError("GOOGLE_SPREADSHEET_ID is required for a Google Sheets source")
+            try:
+                spreadsheet_id(self.google_spreadsheet_id)
+            except SpreadsheetError:
+                raise ValueError("GOOGLE_SPREADSHEET_ID must be a Google Sheets URL or ID") from None
+        elif self.spreadsheet_type is not None:
+            if self.spreadsheet_path is None:
+                raise ValueError("SPREADSHEET_PATH is required for a local source")
+            if Path(self.spreadsheet_path).suffix.lower() != "." + self.spreadsheet_type:
+                raise ValueError("SPREADSHEET_PATH extension must match SPREADSHEET_TYPE")
+        return self
 
     @field_validator("debug", mode="before")
     @classmethod

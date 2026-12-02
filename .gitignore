@@ -1,4 +1,7 @@
 .env
+.env.*
+!.env.example
+credentials/
 venv/
 .venv/
 __pycache__/
