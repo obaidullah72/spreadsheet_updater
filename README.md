@@ -261,6 +261,9 @@ existing organization migration if needed. Run `venv/bin/python run.py` and open
 from Sheets if its leading zero was dropped. The dashboard
 uses stored PostgreSQL organizations. To analyze an organization that only exists
 in Sheets, first import it through that organization's `/sync/db` endpoint.
+After an analysis loads, **Sync to spreadsheet** sends that organization's stored
+fields to the configured tab and displays the outcome. Gemini insights stay in
+the analysis view.
 
 Set `GEMINI_API_KEY` and `GEMINI_MODEL` to use Gemini. For example, select
 `gemini-3.5-flash-lite` if your key has access to it. Both values are passed to

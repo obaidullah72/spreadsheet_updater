@@ -58,6 +58,24 @@ try {
   assert.equal(await evaluate("document.querySelectorAll('#financial-rows tr').length"), 2);
   assert.ok(await evaluate("document.getElementById('classification').textContent.length > 0"));
   assert.ok(await evaluate("document.documentElement.scrollWidth <= window.innerWidth"));
+  await evaluate(`(() => {
+    const originalFetch = window.fetch;
+    window.fetch = (url, options) => {
+      if (!String(url).endsWith("/sync/sheet")) return originalFetch(url, options);
+      window.syncRequest = [url, options.method];
+      const ok = !window.failSync;
+      return Promise.resolve(new Response(JSON.stringify(ok
+        ? {sheet_status: "synced", worksheet: "Org", worksheet_updated_at: "2026-12-04T12:00:00Z"}
+        : {error: "Worksheet denied the update"}), {status: ok ? 200 : 403}));
+    };
+  })()`);
+  await evaluate("document.getElementById('sync-sheet').click()");
+  await retry(() => evaluate("document.getElementById('sync-status').textContent.includes('Synced to Google Sheets')"));
+  assert.deepEqual(await evaluate("window.syncRequest"), ["/api/v1/organizations/demo%3A000000001/sync/sheet", "POST"]);
+  assert.match(await evaluate("document.getElementById('org-meta').textContent"), /Sheet updated/);
+  await evaluate("window.failSync = true; document.getElementById('sync-sheet').click()");
+  await retry(() => evaluate("document.getElementById('sync-status').dataset.error === 'true'"));
+  assert.match(await evaluate("document.getElementById('sync-status').textContent"), /denied the update/);
   await command("Emulation.setDeviceMetricsOverride", {width: 1440, height: 900, deviceScaleFactor: 1, mobile: false});
   await sleep(300);
   assert.ok(await evaluate("document.querySelector('canvas').width >= 1000"));

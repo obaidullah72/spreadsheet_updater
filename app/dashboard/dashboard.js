@@ -37,6 +37,8 @@ const configuration = fetch("/dashboard-config")
   .catch(() => null);
 
 let chartRows = [];
+let currentResult = null;
+let syncing = false;
 
 function drawChart() {
   if (byId("chart-panel").hidden || byId("results").hidden || !chartRows.length) return;
@@ -85,9 +87,7 @@ function drawChart() {
   });
 }
 
-function render(result) {
-  const {organization, analysis, financial_history: history, metadata, insights, warnings} = result;
-  byId("organization").textContent = organization.name;
+function renderOrganizationMetadata({organization, metadata}) {
   const ein = organization.ein.replace(/^(..)/, "$1-");
   const formatDate = (value) => new Date(value).toLocaleString(undefined, {
     dateStyle: "medium", timeStyle: "short",
@@ -95,6 +95,14 @@ function render(result) {
   const updated = metadata.last_updated_at ? formatDate(metadata.last_updated_at) : "unavailable";
   const worksheet = metadata.worksheet_updated_at ? ` · Sheet updated ${formatDate(metadata.worksheet_updated_at)}` : "";
   byId("org-meta").textContent = `EIN ${ein} · Last updated ${updated}${worksheet}`;
+}
+
+function render(result) {
+  const {organization, analysis, financial_history: history, metadata, insights, warnings} = result;
+  byId("organization").textContent = organization.name;
+  currentResult = result;
+  byId("sync-status").hidden = true;
+  renderOrganizationMetadata(result);
   byId("classification").textContent = labels[analysis.classification];
   byId("classification").dataset.category = analysis.classification;
   byId("summary").textContent = analysis.summary;
@@ -168,6 +176,7 @@ function render(result) {
 
 byId("lookup").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (syncing) return;
   const input = byId("ein");
   const value = input.value.trim();
   const error = byId("form-error");
@@ -183,6 +192,7 @@ byId("lookup").addEventListener("submit", async (event) => {
   byId("analyze").disabled = true;
   byId("loading").hidden = false;
   byId("results").hidden = true;
+  currentResult = null;
   try {
     const config = await configuration;
     if (!config) throw new Error("Dashboard configuration is unavailable. Reload the page and try again.");
@@ -202,4 +212,44 @@ byId("lookup").addEventListener("submit", async (event) => {
     byId("analyze").disabled = false;
   }
 });
+byId("sync-sheet").addEventListener("click", async () => {
+  if (syncing || !currentResult) return;
+  const {organization, metadata} = currentResult;
+  const button = byId("sync-sheet");
+  const status = byId("sync-status");
+  syncing = true;
+  button.disabled = true;
+  byId("analyze").disabled = true;
+  status.hidden = false;
+  status.dataset.error = "false";
+  status.textContent = "Syncing organization to Google Sheets…";
+  try {
+    const config = await configuration;
+    if (!config) throw new Error("Dashboard configuration is unavailable.");
+    const headers = {};
+    if (config.api_key_required) headers["X-API-Key"] = byId("access-key").value;
+    const url = `${config.organization_url}/${encodeURIComponent(organization.organization_id)}/sync/sheet`;
+    const response = await fetch(url, {method: "POST", headers});
+    const result = await response.json();
+    if (!response.ok || result.sheet_status !== "synced") {
+      throw new Error(result.error || "Spreadsheet sync could not be confirmed.");
+    }
+    if (result.worksheet_updated_at) {
+      metadata.worksheet_updated_at = result.worksheet_updated_at;
+      if (Date.parse(result.worksheet_updated_at) >= (Date.parse(metadata.last_updated_at) || 0)) {
+        metadata.last_updated_at = result.worksheet_updated_at;
+      }
+      renderOrganizationMetadata(currentResult);
+    }
+    status.textContent = result.worksheet ? `Synced to Google Sheets · ${result.worksheet}` : "Synced to Google Sheets.";
+  } catch (failure) {
+    status.dataset.error = "true";
+    status.textContent = failure.message || "Spreadsheet sync failed. Try again.";
+  } finally {
+    syncing = false;
+    button.disabled = false;
+    byId("analyze").disabled = false;
+  }
+});
+
 new ResizeObserver(drawChart).observe(byId("chart-panel"));

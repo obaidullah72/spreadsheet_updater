@@ -67,3 +67,9 @@ summary { cursor: pointer; font-weight: 650; }
   form { display: grid; }
   button { width: 100%; }
 }
+
+.overview-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.sync-button { background: #deeee6; color: #125444; border: 1px solid #b7d6c9; }
+.sync-button:hover { background: #cee6d9; }
+.sync-status { margin-bottom: 10px; color: var(--accent); }
+.sync-status[data-error="true"] { color: #842d20; }

@@ -79,3 +79,4 @@ class SyncResult(BaseModel):
     sheet_status: str | None = None
     spreadsheet_id: str | None = None
     worksheet: str | None = None
+    worksheet_updated_at: str | None = None

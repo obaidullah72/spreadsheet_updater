@@ -32,8 +32,12 @@
       <section class="overview" aria-labelledby="organization">
         <div class="overview-header">
           <div><h2 id="organization" tabindex="-1"></h2><p id="org-meta"></p></div>
-          <span id="classification" class="classification"></span>
+          <div class="overview-actions">
+            <span id="classification" class="classification"></span>
+            <button type="button" id="sync-sheet" class="sync-button">Sync to spreadsheet</button>
+          </div>
         </div>
+        <p id="sync-status" class="sync-status" role="status" hidden></p>
         <p id="summary"></p>
         <p id="confidence" class="muted"></p>
         <div id="metrics" class="metrics"></div>

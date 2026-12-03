@@ -157,10 +157,12 @@ class OrganizationService:
                     organization.data = {**organization.data, "updated_at": stamp.isoformat().replace("+00:00", "Z")}
         if error:
             raise error
+        worksheet_updated_at = organization.data.get("updated_at")
         return SyncResult(
             message="Organization synchronized to Google Sheets successfully", organization_id=organization_id,
             ein=record.ein, sheet_status="synced",
             spreadsheet_id=str(self.sheet.source.reference), worksheet=self.sheet.source.sheet_name,
+            worksheet_updated_at=worksheet_updated_at if isinstance(worksheet_updated_at, str) else None,
         )
 
     @staticmethod

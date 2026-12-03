@@ -73,6 +73,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/dashboard-config", include_in_schema=False)
     def dashboard_config():
         return {"analysis_url": f"{settings.api_v1_prefix}/organizations/financial-analysis",
+                "organization_url": f"{settings.api_v1_prefix}/organizations",
                 "api_key_required": bool(settings.api_key)}
 
     @app.exception_handler(SpreadsheetError)
