@@ -262,7 +262,9 @@ from Sheets if its leading zero was dropped. The dashboard
 uses stored PostgreSQL organizations. To analyze an organization that only exists
 in Sheets, first import it through that organization's `/sync/db` endpoint.
 After an analysis loads, **Sync to spreadsheet** sends that organization's stored
-fields to the configured tab and displays the outcome. Gemini insights stay in
+fields to the configured tab and displays the outcome. It stores the deterministic
+financial classification in `Categories` as Growth, Low cash, Deficit, or
+Insufficient Data. Gemini insights stay in
 the analysis view.
 
 Set `GEMINI_API_KEY` and `GEMINI_MODEL` to use Gemini. For example, select

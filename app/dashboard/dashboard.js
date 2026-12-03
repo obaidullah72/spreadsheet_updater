@@ -2,7 +2,7 @@
 
 const byId = (id) => document.getElementById(id);
 const labels = {
-  growth: "Growth", deficit: "Deficit", low: "Low", insufficient_data: "Insufficient data",
+  growth: "Growth", deficit: "Deficit", low: "Low cash", insufficient_data: "Insufficient Data",
 };
 const unavailable = {
   not_configured: "Gemini is not configured. The financial calculations are available above.",

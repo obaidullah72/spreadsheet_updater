@@ -270,3 +270,19 @@ def test_updated_at_creates_column_and_updates_only_on_accepted_write(google):
     assert sheet.get(google.key).data["updated_at"] == initial
     assert google.api.cells[1][6]["userEnteredValue"]["formulaValue"] == "=D2+1"
     assert sheet.get(google.key).data["filing"]["total_revenue"] == 50
+
+
+@pytest.mark.parametrize(("latest_revenue", "expected"), [(100, "Growth"), (50, "Low cash"), (20, "Deficit")])
+def test_sync_writes_financial_category(google, latest_revenue, expected):
+    sheet = OrganizationSheet(GoogleSheetsService(None), Source(SourceType.GOOGLE_SHEETS, "test-org", "Org"))
+    item = sheet.get(google.key)
+    item.data["historical_filings"] = [
+        {"tax_year": 2024, "total_revenue": 50, "total_expenses": 30},
+        {"tax_year": 2025, "total_revenue": latest_revenue, "total_expenses": 30},
+    ]
+    assert sheet.sync(item)
+    assert sheet.get(google.key).data["Categories"] == expected
+    assert sheet.sync(item) is None
+    item.data["historical_filings"].append({"tax_year": 2026})
+    assert sheet.sync(item)
+    assert sheet.get(google.key).data["Categories"] == "Insufficient Data"

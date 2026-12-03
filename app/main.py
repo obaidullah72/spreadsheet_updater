@@ -52,7 +52,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         except SpreadsheetError:
             pass
-    app.state.organizations = OrganizationService(database, OrganizationSheet(app.state.spreadsheets.google, source))
+    organization_sheet = OrganizationSheet(
+        app.state.spreadsheets.google, source,
+        growth_min=settings.financial_growth_min_pct, deficit_years=settings.financial_deficit_years,
+    )
+    app.state.organizations = OrganizationService(database, organization_sheet)
     app.state.financial_analysis = FinancialAnalysis(database, settings)
     app.include_router(router, prefix=settings.api_v1_prefix)
     dashboard = Path(__file__).with_name("dashboard")
