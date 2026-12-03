@@ -16,6 +16,9 @@ class FinancialRequest(BaseModel):
     @field_validator("ein")
     @classmethod
     def normalize(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) == 8 and value.isascii() and value.isdecimal():
+            value = "0" + value
         try:
             return normalize_ein(value)
         except SpreadsheetError as exc:

@@ -1,10 +1,11 @@
 """FastAPI application factory and safe error responses."""
 
+from hashlib import sha256
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
@@ -59,7 +60,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/", include_in_schema=False)
     def financial_dashboard():
-        return FileResponse(dashboard / "index.html", headers={
+        page = (dashboard / "index.html").read_text(encoding="utf-8")
+        for asset in ("dashboard.css", "dashboard.js"):
+            version = sha256((dashboard / asset).read_bytes()).hexdigest()[:16]
+            url = f"/dashboard-assets/{asset}"
+            page = page.replace(f'"{url}"', f'"{url}?v={version}"')
+        return HTMLResponse(page, headers={
+            "Cache-Control": "no-cache",
             "Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'",
         })
 

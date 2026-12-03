@@ -172,8 +172,8 @@ byId("lookup").addEventListener("submit", async (event) => {
   const value = input.value.trim();
   const error = byId("form-error");
   error.hidden = true;
-  if (!/^(?:[0-9]{9}|[0-9]{2}-[0-9]{7})$/.test(value)) {
-    error.textContent = "Enter a nine-digit EIN, such as 01-0015091.";
+  if (!/^(?:[0-9]{8,9}|[0-9]{2}-[0-9]{7})$/.test(value)) {
+    error.textContent = "Enter an EIN such as 10015091 or 01-0015091.";
     error.hidden = false;
     input.setAttribute("aria-invalid", "true");
     input.focus();
@@ -189,7 +189,7 @@ byId("lookup").addEventListener("submit", async (event) => {
     const headers = {"Content-Type": "application/json"};
     if (config.api_key_required) headers["X-API-Key"] = byId("access-key").value;
     const response = await fetch(config.analysis_url, {
-      method: "POST", headers, body: JSON.stringify({ein: value.replace("-", "")}),
+      method: "POST", headers, body: JSON.stringify({ein: value.replace("-", "").padStart(9, "0")}),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Financial analysis could not be completed.");

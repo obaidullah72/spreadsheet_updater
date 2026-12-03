@@ -257,7 +257,8 @@ tests are skipped when `TEST_DATABASE_URL` is absent.
 Install the project dependencies with `venv/bin/python -m pip install -r requirements.txt`.
 Set `DATABASE_URL` and the Google Sheets settings described above, then apply the
 existing organization migration if needed. Run `venv/bin/python run.py` and open
-`http://127.0.0.1:8000/`. Enter an EIN with or without its hyphen. The dashboard
+`http://127.0.0.1:8000/`. Enter a nine-digit EIN with or without a hyphen, or paste an eight-digit EIN
+from Sheets if its leading zero was dropped. The dashboard
 uses stored PostgreSQL organizations. To analyze an organization that only exists
 in Sheets, first import it through that organization's `/sync/db` endpoint.
 

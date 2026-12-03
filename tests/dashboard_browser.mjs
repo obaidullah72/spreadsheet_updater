@@ -48,11 +48,11 @@ try {
   await command("Page.navigate", {url: base});
   await retry(() => evaluate("document.readyState === 'complete' && Boolean(document.getElementById('lookup'))"));
   await evaluate("document.getElementById('ein').value = 'invalid'; document.getElementById('lookup').requestSubmit()");
-  assert.match(await evaluate("document.getElementById('form-error').textContent"), /nine-digit/);
-  await evaluate("document.getElementById('ein').value = '999999998'; document.getElementById('lookup').requestSubmit()");
+  assert.match(await evaluate("document.getElementById('form-error').textContent"), /Enter an EIN/);
+  await evaluate("document.getElementById('ein').value = '99999998'; document.getElementById('lookup').requestSubmit()");
   await retry(() => evaluate("!document.getElementById('form-error').hidden"));
   assert.match(await evaluate("document.getElementById('form-error').textContent"), /not found/);
-  await evaluate("document.getElementById('ein').value = '00-0000001'; document.getElementById('lookup').requestSubmit()");
+  await evaluate("document.getElementById('ein').value = '00000001'; document.getElementById('lookup').requestSubmit()");
   assert.equal(await evaluate("!document.getElementById('loading').hidden && document.getElementById('analyze').disabled"), true);
   await retry(() => evaluate("!document.getElementById('results').hidden"));
   assert.equal(await evaluate("document.querySelectorAll('#financial-rows tr').length"), 2);

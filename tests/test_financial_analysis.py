@@ -95,9 +95,16 @@ def test_financial_api_and_dashboard(monkeypatch):
         page = client.get("/")
         assert page.status_code == 200 and 'id="lookup"' in page.text
         assert client.get("/dashboard-config").json()["analysis_url"] == endpoint
-        assert 'addEventListener("submit"' in client.get("/dashboard-assets/dashboard.js").text
+        assert page.headers["cache-control"] == "no-cache"
+        script_url = page.text.split('src="', 1)[1].split('"', 1)[0]
+        assert script_url.startswith("/dashboard-assets/dashboard.js?v=")
+        script = client.get(script_url).text
+        assert 'addEventListener("submit"' in script and ".padStart(9" in script
         assert client.post(endpoint, json={"ein": "bad"}).status_code == 422
         assert client.post(endpoint, json={"ein": "010000000"}).status_code == 404
+        legacy = client.post(endpoint, json={"ein": "10015091"})
+        assert legacy.status_code == 200 and legacy.json()["organization"]["ein"] == "010015091"
+        assert client.post(endpoint, json={"ein": "1001509"}).status_code == 422
         response = client.post(endpoint, json={"ein": "01-0015091"})
         assert response.status_code == 200
         payload = response.json()
