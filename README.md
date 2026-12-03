@@ -165,3 +165,163 @@ venv/bin/python -m pytest -q
 ```
 
 Tests create temporary local fixtures and mock Google Sheets requests, including authorization failures and verification outcomes.
+
+## PostgreSQL and organization APIs
+
+Configure PostgreSQL through `DATABASE_URL` in `.env`. For a local server that already
+allows the current connection without a password, use a URL like
+`postgresql+psycopg://postgres@localhost:5432/spreadsheet`. For other environments use
+a dedicated database role and supply credentials through the deployment environment.
+Apply the additive migration once before using the organization routes.
+
+```sh
+venv/bin/alembic upgrade head
+venv/bin/python run.py
+```
+
+The migration creates `spreadsheet_organizations` with an ID primary key, a unique EIN,
+a JSONB document for filing and source data, and separate status, timestamp, and error
+columns for each sync direction. FastAPI opens database connections on demand.
+
+To use existing Application Default Credentials, set `GOOGLE_AUTH_MODE=adc`.
+The app resolves ADC through Google's standard credential chain. In
+`service_account` mode it loads the JSON file named by
+`GOOGLE_APPLICATION_CREDENTIALS`. In both cases set `GOOGLE_SPREADSHEET_ID` and
+`GOOGLE_WORKSHEET_NAME` to the target spreadsheet and exact tab title.
+The configured Google identity needs Viewer access for reads and Editor access for writes.
+
+| Method | Route | Result |
+| --- | --- | --- |
+| GET | `/api/v1/health` | Application liveness and version |
+| GET | `/api/v1/status` | PostgreSQL connection and independent Google authentication, access, and worksheet checks |
+| POST | `/api/v1/organizations` | Create in PostgreSQL and attempt Google sync when configured |
+| POST | `/api/v1/organizations/demo` | Create or retrieve the single synthetic demo in PostgreSQL |
+| GET | `/api/v1/organizations/{organization_id}` | Retrieve the JSONB document and both synchronization states |
+| POST | `/api/v1/organizations/{organization_id}/sync/db` | Import or update one organization from the worksheet |
+| POST | `/api/v1/organizations/{organization_id}/sync/sheet` | Export one stored organization to the worksheet |
+| DELETE | `/api/v1/organizations/{organization_id}/demo` | Clean up the reserved demo and clear its worksheet cells if synced |
+
+Use the interactive Swagger UI at `http://127.0.0.1:8000/docs`. If `API_KEY` is
+configured, pass it as `X-API-Key` for status and organization routes. Example workflow
+for a disposable spreadsheet or the reserved demo in a test deployment:
+
+```sh
+curl -sS http://127.0.0.1:8000/api/v1/status
+curl -sS -X POST http://127.0.0.1:8000/api/v1/organizations/demo
+curl -sS http://127.0.0.1:8000/api/v1/organizations/demo:000000001
+curl -sS -X POST http://127.0.0.1:8000/api/v1/organizations/demo:000000001/sync/sheet
+curl -sS -X POST http://127.0.0.1:8000/api/v1/organizations/demo:000000001/sync/db
+curl -i -X DELETE http://127.0.0.1:8000/api/v1/organizations/demo:000000001/demo
+```
+
+Use `POST /api/v1/organizations` with `ein` and `name` and optionally
+`filing`, `historical_filings`, `source_records`, `generated_report` or
+either verification object. A creation response includes `organization_id`, the
+normalized EIN, `data` and each integration's sync state. An unsuccessful sheet
+write after a committed create is reported in `google_sheets.status` and
+`google_sheets.error`. Use the sheet sync endpoint to retry. The two sync endpoints
+report the requested direction and return a conflict for duplicate identities.
+
+### Worksheet mapping and verification
+
+- New organizations use `ein:<nine digits>`. Imports retain the ID in
+  `organization_key` and restore leading zeroes in numeric worksheet EIN cells.
+  Organization names and contacts map to `filing.*` columns.
+- Dotted headers map to nested objects. JSON arrays and objects stay structured
+  in PostgreSQL. The exporter preserves the two-cell `source_records.irs_data_990`
+  convention and serializes structured values as literal JSON text. Date-formatted
+  worksheet numbers are read as ISO dates or timestamps.
+- A worksheet with historical filings uses a `historical_filings` JSON column.
+  The app appends this header on the first write that requires it. Unmapped
+  fields fail with a validation error. Existing data columns keep their positions.
+- Sheet writes target specific cells, protect formulas and derived cells, and
+  check formulas for changes or newly returned errors on readback. An accepted
+  write with failed verification produces `unverified` sync status. The same
+  PostgreSQL advisory lock serializes organization writers within deployments
+  sharing one database. Coordinate independent edits to the same worksheet with
+  synchronization requests.
+
+### Running the tests
+
+```sh
+venv/bin/python -m pytest -q
+```
+
+For the PostgreSQL-backed organization tests, set `TEST_DATABASE_URL` to a
+migrated disposable PostgreSQL database, then run the same command. The fixtures
+remove their synthetic rows and mock Google API calls. The PostgreSQL-backed
+tests are skipped when `TEST_DATABASE_URL` is absent.
+
+## Financial analysis dashboard
+
+Install the project dependencies with `venv/bin/python -m pip install -r requirements.txt`.
+Set `DATABASE_URL` and the Google Sheets settings described above, then apply the
+existing organization migration if needed. Run `venv/bin/python run.py` and open
+`http://127.0.0.1:8000/`. Enter an EIN with or without its hyphen. The dashboard
+uses stored PostgreSQL organizations. To analyze an organization that only exists
+in Sheets, first import it through that organization's `/sync/db` endpoint.
+
+Set `GEMINI_API_KEY` and `GEMINI_MODEL` to use Gemini. For example, select
+`gemini-3.5-flash-lite` if your key has access to it. Both values are passed to
+the backend through the environment. Gemini receives calculated metrics and
+missing-data indicators, with no raw filing records, organization IDs, or contacts.
+If Gemini is unavailable, the API still returns the deterministic analysis with
+a provider status. See the [Gemini REST API reference](https://ai.google.dev/api/generate-content).
+
+```sh
+curl -sS http://127.0.0.1:8000/api/v1/organizations/financial-analysis \
+  -H 'Content-Type: application/json' \
+  -d '{"ein":"010015091"}'
+```
+
+The example requires that EIN to exist in PostgreSQL. The endpoint returns 404
+for an unknown EIN and 422 for an invalid format. If application `API_KEY` is
+configured, pass it as `X-API-Key` or supply it in the dashboard's access field.
+The API contract and response schema are at `/docs`. A successful response includes
+`organization` (ID, EIN, name), `analysis` (classification, confidence and
+reason), `financial_history` (yearly metrics, filing selection and missing values),
+`insights` (validated Gemini JSON or null), `warnings`, and `metadata` including
+the provider status and the latest known update timestamps. For an example
+deterministic result, an organization with only a single complete fiscal year
+and a surplus can return this analysis object:
+
+```json
+{
+  "classification": "insufficient_data",
+  "confidence": "low",
+  "data_sufficiency": "partial",
+  "summary": "One fiscal year has revenue and expenses. A trend requires at least two.",
+  "financial_years_analyzed": 1,
+  "complete_years": 1
+}
+```
+
+### How the analysis works
+
+- Select one filing for each reported tax or fiscal year. Explicit amendments
+  rank first, followed by filings with both revenue and expenses, then IRS source,
+  filing timestamp, and completeness. Figures come from the selected filing.
+  Unverified flattened arrays supply year labels only because their values may
+  not line up with those years.
+- Net income uses revenue minus expenses. Margin and percentage changes require a
+  positive denominator. Comparisons use the previous reported fiscal year;
+  missing figures remain null. Asset and liability changes are dollar differences.
+- The latest complete year with negative net income is classified as deficit.
+  `FINANCIAL_DEFICIT_YEARS` controls how many latest reported deficits establish a
+  sustained pattern. Growth requires a positive latest net income and improvement
+  over the previous complete result of at least `FINANCIAL_GROWTH_MIN_PCT` percent
+  of the previous period's larger absolute revenue or expense total. Remaining
+  comparable results are low. Without comparable data, the API reports
+  `insufficient_data`.
+- Organization writes include the UTC `updated_at` stamp in the same Sheets batch
+  as the changed cells. Rejected batches leave the previous stamp intact.
+  An accepted batch whose readback fails is marked unverified. An identical row
+  with a stamp uses its previous update time. Existing spreadsheet rows may have
+  a blank stamp until first synchronized. PostgreSQL stores the stamp in JSONB,
+  so this enhancement requires no additional database migration.
+
+Run the optional browser interaction check with `node tests/dashboard_browser.mjs`
+(Node.js 22+ and Chrome). It uses the existing PostgreSQL demo created by
+`POST /api/v1/organizations/demo`. Set `CHROME_BIN` if Chrome is installed
+elsewhere. This test starts its own local server and uses the locally configured
+integrations. Run it against a local deployment without an application API key.

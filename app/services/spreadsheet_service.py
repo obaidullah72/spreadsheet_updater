@@ -21,7 +21,7 @@ class SpreadsheetService:
         self.configured_source = settings.configured_source()
         self.repository = repository
         self.local = {SourceType.XLSX: ExcelService(), SourceType.CSV: CSVService()}
-        self.google = GoogleSheetsService(settings.google_application_credentials)
+        self.google = GoogleSheetsService(settings.google_application_credentials, settings.google_auth_mode)
 
     def resolve(self, selection: SourceSelection) -> Source:
         reference = selection.source

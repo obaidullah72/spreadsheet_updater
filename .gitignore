@@ -9,3 +9,5 @@ __pycache__/
 .pytest_cache/
 storage/*
 .vscode/
+
+application_default_credentials.json

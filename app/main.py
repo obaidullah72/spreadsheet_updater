@@ -1,14 +1,23 @@
 """FastAPI application factory and safe error responses."""
 
+from pathlib import Path
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
 from app.api.v1.router import router
 from app.core.config import Settings
 from app.core.exceptions import SpreadsheetError
 from app.core.logging import logger
+from app.db.connection import Database
+from app.integrations.google_sheets import spreadsheet_id
+from app.schemas.spreadsheet import Source, SourceType
+from app.services.financial_analysis import FinancialAnalysis
+from app.services.organization_service import OrganizationService
+from app.services.organization_sheet import OrganizationSheet
 from app.repositories.spreadsheet_repository import SpreadsheetRepository
 from app.services.spreadsheet_service import SpreadsheetService
 
@@ -29,10 +38,35 @@ def failure(request: Request, error: str, status_code: int, *, uncertain: bool =
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings if settings is not None else Settings()
-    app = FastAPI(title=settings.app_name)
+    app = FastAPI(title=settings.app_name, version="1.0.0")
     app.state.settings = settings
     app.state.spreadsheets = SpreadsheetService(settings, SpreadsheetRepository())
+    database = Database(settings.database_url.get_secret_value() if settings.database_url else None)
+    source = None
+    if settings.google_spreadsheet_id and settings.google_worksheet_name:
+        try:
+            source = Source(
+                SourceType.GOOGLE_SHEETS, spreadsheet_id(settings.google_spreadsheet_id),
+                settings.google_worksheet_name,
+            )
+        except SpreadsheetError:
+            pass
+    app.state.organizations = OrganizationService(database, OrganizationSheet(app.state.spreadsheets.google, source))
+    app.state.financial_analysis = FinancialAnalysis(database, settings)
     app.include_router(router, prefix=settings.api_v1_prefix)
+    dashboard = Path(__file__).with_name("dashboard")
+    app.mount("/dashboard-assets", StaticFiles(directory=dashboard), name="dashboard-assets")
+
+    @app.get("/", include_in_schema=False)
+    def financial_dashboard():
+        return FileResponse(dashboard / "index.html", headers={
+            "Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'",
+        })
+
+    @app.get("/dashboard-config", include_in_schema=False)
+    def dashboard_config():
+        return {"analysis_url": f"{settings.api_v1_prefix}/organizations/financial-analysis",
+                "api_key_required": bool(settings.api_key)}
 
     @app.exception_handler(SpreadsheetError)
     async def spreadsheet_error(request: Request, exc: SpreadsheetError) -> JSONResponse:
@@ -51,7 +85,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-        return failure(request, "Request validation failed. Check required fields, types, and row selectors.", 422)
+        response = failure(request, "Request validation failed. Check required fields and field formats.", 422)
+        if "/organizations" in request.url.path:
+            return JSONResponse({
+                "success": False, "message": "Request validation failed",
+                "error": "Check required fields and field formats.",
+                "details": [
+                    {"location": error["loc"], "message": error["msg"], "type": error["type"]}
+                    for error in exc.errors()
+                ],
+            }, status_code=422)
+        return response
 
     @app.middleware("http")
     async def handle_unexpected_error(request: Request, call_next):

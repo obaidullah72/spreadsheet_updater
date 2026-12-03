@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Organization Financials</title>
+  <link rel="stylesheet" href="/dashboard-assets/dashboard.css">
+  <script defer src="/dashboard-assets/dashboard.js"></script>
+</head>
+<body>
+  <header class="topbar"><div class="frame"><span class="brand-mark" aria-hidden="true">↗</span><span>Organization Financials</span></div></header>
+  <main class="frame">
+    <section class="hero" aria-labelledby="heading">
+      <h1 id="heading">Financial analysis</h1>
+      <p>Compare an organization’s IRS filings across fiscal years.</p>
+      <form id="lookup">
+        <div class="field">
+          <label for="ein">Employer Identification Number</label>
+          <input id="ein" name="ein" inputmode="numeric" maxlength="10" placeholder="01-0015091" aria-describedby="form-error" required>
+        </div>
+        <div class="field" id="access-field" hidden>
+          <label for="access-key">Dashboard access key</label>
+          <input id="access-key" type="password" autocomplete="off">
+        </div>
+        <button type="submit" id="analyze">Analyze financials</button>
+      </form>
+      <p id="form-error" class="error" role="alert" hidden></p>
+    </section>
+    <p id="loading" class="loading" role="status" hidden><span aria-hidden="true"></span> Analyzing stored filings…</p>
+
+    <div id="results" hidden>
+      <section class="overview" aria-labelledby="organization">
+        <div class="overview-header">
+          <div><h2 id="organization" tabindex="-1"></h2><p id="org-meta"></p></div>
+          <span id="classification" class="classification"></span>
+        </div>
+        <p id="summary"></p>
+        <p id="confidence" class="muted"></p>
+        <div id="metrics" class="metrics"></div>
+      </section>
+      <section class="panel" id="chart-panel" aria-labelledby="chart-heading" hidden>
+        <div class="panel-title">
+          <h2 id="chart-heading">Revenue and expenses</h2>
+          <div class="legend"><span>Revenue</span><span>Expenses</span></div>
+        </div>
+        <div id="chart-scroll"><canvas id="chart" role="img" aria-label="Revenue and expenses by fiscal year. Exact values are listed in the comparison table."></canvas></div>
+      </section>
+      <section class="panel" aria-labelledby="history-heading">
+        <div class="panel-title"><h2 id="history-heading">Fiscal year comparison</h2></div>
+        <p id="empty-history" class="notice" hidden>No dated filings are available for this EIN.</p>
+        <div class="table-scroll" id="table-scroll" tabindex="0" aria-label="Scrollable financial comparison">
+          <table>
+            <thead><tr><th>Fiscal year</th><th>Revenue</th><th>Revenue change</th><th>Expenses</th><th>Expense change</th><th>Net income</th><th>Net margin</th><th>Assets</th><th>Asset change</th><th>Liabilities</th><th>Liability change</th><th>Grants &amp; contributions</th><th>Program revenue</th><th>Operating expenses</th><th>Investment income</th></tr></thead>
+            <tbody id="financial-rows"></tbody>
+          </table>
+        </div>
+        <ul id="warnings" class="warnings" hidden></ul>
+        <details><summary>How filings were selected</summary><p id="selection"></p><ul id="selected-filings"></ul></details>
+      </section>
+      <section class="panel" aria-labelledby="insights-heading">
+        <div class="panel-title"><h2 id="insights-heading">Gemini insights</h2></div>
+        <p id="ai-status" class="notice" hidden></p>
+        <div id="insights"></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

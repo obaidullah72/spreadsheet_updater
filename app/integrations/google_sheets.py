@@ -5,6 +5,8 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import google.auth
+from google.auth.transport.requests import Request
 from google.auth.exceptions import GoogleAuthError
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
@@ -30,16 +32,32 @@ def spreadsheet_id(reference: str) -> str:
     raise SpreadsheetError("Invalid Google Sheets URL or spreadsheet ID")
 
 
-def build_client(credentials_path: Path | None):
-    if credentials_path is None:
-        raise SpreadsheetError("Google service account is not configured", 503)
+def google_credentials(credentials_path: Path | None, auth_mode: str):
+    scopes = ["https://www.googleapis.com/auth/spreadsheets"]
     try:
-        credentials = service_account.Credentials.from_service_account_file(
-            str(credentials_path), scopes=["https://www.googleapis.com/auth/spreadsheets"]
-        )
-        return build("sheets", "v4", http=AuthorizedHttp(credentials, http=Http(timeout=30)))
+        if auth_mode == "adc":
+            return google.auth.default(scopes=scopes)[0]
+        if credentials_path is None:
+            raise SpreadsheetError("Google service account is not configured", 503)
+        return service_account.Credentials.from_service_account_file(str(credentials_path), scopes=scopes)
     except (OSError, ValueError, GoogleAuthError):
-        raise SpreadsheetError("Google service account could not be initialized", 503) from None
+        raise SpreadsheetError("Google credentials could not be initialized", 503) from None
+
+
+def refresh_credentials(credentials) -> None:
+    try:
+        transport = Request()
+        credentials.refresh(lambda *args, **kwargs: transport(*args, **{**kwargs, "timeout": 10}))
+    except (OSError, ValueError, GoogleAuthError):
+        raise SpreadsheetError("Google authentication failed", 503) from None
+
+
+def sheets_client(credentials, *, timeout=30):
+    return build("sheets", "v4", http=AuthorizedHttp(credentials, http=Http(timeout=timeout)))
+
+
+def build_client(credentials_path: Path | None, auth_mode: str = "service_account"):
+    return sheets_client(google_credentials(credentials_path, auth_mode))
 
 
 def execute(call: Callable, *, write: bool = False) -> dict:

@@ -101,13 +101,23 @@ class Table:
 
     def columns(self) -> dict[str, int]:
         columns: dict[str, int] = {}
+        duplicates: dict[str, list[int]] = {}
         for index, raw in enumerate(self.header):
             name = str(raw).strip() if raw is not None else ""
             if not name:
                 continue
             if name in columns:
-                raise SpreadsheetError("Spreadsheet has duplicate column headers", 409)
-            columns[name] = index
+                duplicates.setdefault(name, [columns[name]]).append(index)
+            else:
+                columns[name] = index
+        if duplicates:
+            name, positions = next(iter(duplicates.items()))
+            cells = ", ".join(header_cell(column) for column in positions[:4])
+            extra = f" and {len(positions) - 4} more" if len(positions) > 4 else ""
+            remainder = f"; {len(duplicates) - 1} other duplicate header names" if len(duplicates) > 1 else ""
+            raise SpreadsheetError(
+                f"Spreadsheet has duplicate column headers: {name[:120]!r} in {cells}{extra}{remainder}", 409,
+            )
         if not columns:
             raise SpreadsheetError("Spreadsheet must have a header row")
         return columns
@@ -115,6 +125,15 @@ class Table:
     def value(self, row: int, column: int):
         values = self.rows[row]
         return values[column] if column < len(values) else None
+
+
+def header_cell(column_index: int) -> str:
+    name = ""
+    column = column_index + 1
+    while column:
+        column, remainder = divmod(column - 1, 26)
+        name = chr(65 + remainder) + name
+    return f"{name}1"
 
 
 def same_value(left: object, right: object) -> bool:

@@ -1,8 +1,9 @@
 """Application settings loaded from the environment and local .env file."""
 
 from pathlib import Path
+from typing import Literal
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.exceptions import SpreadsheetError
@@ -25,6 +26,12 @@ class Settings(BaseSettings):
     google_spreadsheet_id: Text | None = None
     google_worksheet_name: Text | None = None
     google_application_credentials: Path | None = None
+    google_auth_mode: Literal["service_account", "adc"] = "service_account"
+    database_url: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str | None = None
+    financial_growth_min_pct: float = Field(default=2, ge=0, le=100)
+    financial_deficit_years: int = Field(default=2, ge=2, le=10)
     default_sheet_name: Text = "Sheet1"
     allowed_directories: list[Path] = [Path("storage")]
     api_key: SecretStr | None = None
@@ -59,6 +66,11 @@ class Settings(BaseSettings):
             if Path(self.spreadsheet_path).suffix.lower() != "." + self.spreadsheet_type:
                 raise ValueError("SPREADSHEET_PATH extension must match SPREADSHEET_TYPE")
         return self
+
+    @field_validator("spreadsheet_type", mode="before")
+    @classmethod
+    def normalize_spreadsheet_type(cls, value: object) -> object:
+        return "google_sheets" if value == "google" else value
 
     @field_validator("debug", mode="before")
     @classmethod

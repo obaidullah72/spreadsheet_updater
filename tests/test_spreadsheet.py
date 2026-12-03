@@ -29,7 +29,7 @@ def request(app, method, endpoint, **kwargs):
 
 @pytest.fixture
 def app(tmp_path):
-    return create_app(Settings(allowed_directories=[tmp_path], app_env="test"))
+    return create_app(Settings(_env_file=None, allowed_directories=[tmp_path], app_env="test"))
 
 
 @pytest.fixture
@@ -218,8 +218,8 @@ def google_api(monkeypatch):
         for entry in kwargs["body"]["requests"]:
             change = entry["updateCells"]
             assert change["fields"] == "userEnteredValue"
-            assert change["start"]["sheetId"] == 12
-            row, column = change["start"]["rowIndex"], change["start"]["columnIndex"]
+            assert change["range"]["sheetId"] == 12
+            row, column = change["range"]["startRowIndex"], change["range"]["startColumnIndex"]
             data[row][column] = deepcopy(change["rows"][0]["values"][0].get("userEnteredValue", {}))
         return Mock(execute=Mock(return_value={}))
 
@@ -227,7 +227,7 @@ def google_api(monkeypatch):
     api.batchUpdate.side_effect = update
     client = Mock()
     client.spreadsheets.return_value = api
-    monkeypatch.setattr("app.services.google_sheets_service.build_client", lambda _: client)
+    monkeypatch.setattr("app.services.google_sheets_service.build_client", lambda *_: client)
     return api, data
 
 
@@ -267,7 +267,7 @@ def test_google_unverified_batch_reports_unknown_count(app, google_api):
 def test_production_requires_api_key(tmp_path):
     with pytest.raises(ValueError, match="API_KEY"):
         Settings(app_env="production", api_key=None)
-    app = create_app(Settings(app_env="production", api_key="secret", allowed_directories=[tmp_path]))
+    app = create_app(Settings(_env_file=None, app_env="production", api_key="secret", allowed_directories=[tmp_path]))
     assert request(app, "GET", "/status").status_code == 401
     assert request(app, "GET", "/status", headers={"X-API-Key": "secret"}).status_code == 404
 

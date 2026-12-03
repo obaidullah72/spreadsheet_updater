@@ -1,0 +1,205 @@
+"use strict";
+
+const byId = (id) => document.getElementById(id);
+const labels = {
+  growth: "Growth", deficit: "Deficit", low: "Low", insufficient_data: "Insufficient data",
+};
+const unavailable = {
+  not_configured: "Gemini is not configured. The financial calculations are available above.",
+  timeout: "Gemini timed out. The financial calculations are available above.",
+  quota_exceeded: "Gemini’s request quota was reached.",
+  invalid_credentials: "Gemini could not authenticate.",
+  invalid_response: "Gemini returned an unreadable analysis.",
+  insufficient_data: "There are no usable financial figures for Gemini to interpret.",
+};
+const money = new Intl.NumberFormat("en-US", {style: "currency", currency: "USD", maximumFractionDigits: 2});
+const compact = new Intl.NumberFormat("en-US", {notation: "compact", maximumFractionDigits: 1});
+const formatMoney = (value) => value == null ? "—" : money.format(value);
+const percent = (value) => value == null ? "—" : `${value}%`;
+const add = (parent, tag, text, className) => {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  parent.append(node);
+  return node;
+};
+
+const configuration = fetch("/dashboard-config")
+  .then((response) => {
+    if (!response.ok) throw new Error("Dashboard configuration is unavailable.");
+    return response.json();
+  })
+  .then((config) => {
+    byId("access-field").hidden = !config.api_key_required;
+    byId("access-key").required = config.api_key_required;
+    return config;
+  })
+  .catch(() => null);
+
+let chartRows = [];
+
+function drawChart() {
+  if (byId("chart-panel").hidden || byId("results").hidden || !chartRows.length) return;
+  const canvas = byId("chart");
+  const width = Math.max(byId("chart-scroll").clientWidth, chartRows.length * 54 + 70);
+  const height = 230;
+  const scale = window.devicePixelRatio || 1;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  // The canvas uses intrinsic CSS dimensions scaled by its backing pixel ratio.
+  canvas.style.width = `${width}px`;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.scale(scale, scale);
+  const figures = chartRows.flatMap((row) => [row.revenue, row.expenses]).filter((value) => value !== null);
+  const low = Math.min(0, ...figures);
+  const high = Math.max(0, ...figures);
+  const top = 15, bottom = 195, left = 66;
+  const y = (value) => top + (high - value) * (bottom - top) / (high - low || 1);
+  ctx.font = "12px system-ui";
+  ctx.textAlign = "right";
+  const tickCount = high === low ? 1 : 5;
+  for (let tick = 0; tick < tickCount; tick++) {
+    const value = high - (high - low) * tick / 4;
+    const position = y(value);
+    ctx.strokeStyle = "#dce5de";
+    ctx.beginPath();
+    ctx.moveTo(left, position);
+    ctx.lineTo(width - 10, position);
+    ctx.stroke();
+    ctx.fillStyle = "#526561";
+    ctx.fillText(compact.format(value), left - 9, position + 4);
+  }
+  const slot = (width - left - 10) / chartRows.length;
+  const barWidth = Math.min(26, slot / 3);
+  chartRows.forEach((row, i) => {
+    const middle = left + (i + 0.5) * slot;
+    for (const [value, shift, color] of [[row.revenue, -barWidth - 1, "#16745e"], [row.expenses, 1, "#a87939"]]) {
+      if (value == null) continue;
+      ctx.fillStyle = color;
+      ctx.fillRect(middle + shift, Math.min(y(0), y(value)), barWidth, Math.max(1, Math.abs(y(0) - y(value))));
+    }
+    ctx.fillStyle = "#526561";
+    ctx.textAlign = "center";
+    ctx.fillText(row.financial_year, middle, 218);
+  });
+}
+
+function render(result) {
+  const {organization, analysis, financial_history: history, metadata, insights, warnings} = result;
+  byId("organization").textContent = organization.name;
+  const ein = organization.ein.replace(/^(..)/, "$1-");
+  const formatDate = (value) => new Date(value).toLocaleString(undefined, {
+    dateStyle: "medium", timeStyle: "short",
+  });
+  const updated = metadata.last_updated_at ? formatDate(metadata.last_updated_at) : "unavailable";
+  const worksheet = metadata.worksheet_updated_at ? ` · Sheet updated ${formatDate(metadata.worksheet_updated_at)}` : "";
+  byId("org-meta").textContent = `EIN ${ein} · Last updated ${updated}${worksheet}`;
+  byId("classification").textContent = labels[analysis.classification];
+  byId("classification").dataset.category = analysis.classification;
+  byId("summary").textContent = analysis.summary;
+  byId("confidence").textContent = `Confidence: ${analysis.confidence} · Complete years: ${analysis.complete_years} of ${history.length}`;
+  const metricBox = byId("metrics");
+  metricBox.replaceChildren();
+  const latest = history.at(-1);
+  if (latest) {
+    const metrics = [["Revenue", latest.revenue], ["Expenses", latest.expenses],
+      [latest.net_income < 0 ? "Net deficit" : "Net income", latest.net_income],
+      ["Assets", latest.assets], ["Liabilities", latest.liabilities]];
+    for (const [label, value] of metrics) {
+      const card = add(metricBox, "div", undefined, "metric");
+      add(card, "span", `${label} · ${latest.financial_year}`);
+      add(card, "strong", formatMoney(value));
+    }
+  }
+  const rows = byId("financial-rows");
+  const filings = byId("selected-filings");
+  rows.replaceChildren();
+  filings.replaceChildren();
+  for (const year of history) {
+    const row = add(rows, "tr");
+    add(row, "th", year.financial_year).scope = "row";
+    for (const value of [
+      formatMoney(year.revenue), percent(year.revenue_growth_pct), formatMoney(year.expenses),
+      percent(year.expense_growth_pct), formatMoney(year.net_income), percent(year.net_margin),
+      formatMoney(year.assets), formatMoney(year.assets_change), formatMoney(year.liabilities),
+      formatMoney(year.liabilities_change), formatMoney(year.contributions_grants),
+      formatMoney(year.program_service_revenue), formatMoney(year.operating_expenses), formatMoney(year.investment_income),
+    ]) add(row, "td", value);
+    const source = year.filing_source.replaceAll("_", " ");
+    const missing = year.missing_fields.map((field) => field.replaceAll("_", " ")).join(", ");
+    add(filings, "li", `${year.financial_year}: ${source}${year.filing_id ? ` (${year.filing_id})` : ""} · ${year.filings_considered} candidate(s)${missing ? ` · Missing: ${missing}` : ""}`);
+  }
+  byId("empty-history").hidden = history.length > 0;
+  byId("table-scroll").hidden = !history.length;
+  byId("selection").textContent = metadata.filing_selection;
+  const warningList = byId("warnings");
+  warningList.replaceChildren();
+  for (const warning of warnings) add(warningList, "li", warning);
+  warningList.hidden = !warnings.length;
+  const insightsBox = byId("insights");
+  insightsBox.replaceChildren();
+  const insightLabels = {executive_summary: "Executive summary", revenue_trend: "Revenue trend",
+    expense_trend: "Expense trend", surplus_or_deficit: "Surplus or deficit", strengths: "Strengths",
+    concerns: "Concerns", significant_changes: "Significant changes", financial_outlook: "Financial outlook",
+    classification_explanation: "Classification", missing_information: "Missing information"};
+  if (insights) {
+    for (const [key, title] of Object.entries(insightLabels)) {
+      const value = insights[key];
+      if (!value?.length) continue;
+      const section = add(insightsBox, "section", undefined, "insight");
+      add(section, "h3", title);
+      if (Array.isArray(value)) {
+        const list = add(section, "ul");
+        for (const item of value) add(list, "li", item);
+      } else {
+        add(section, "p", value);
+      }
+    }
+  }
+  byId("ai-status").hidden = Boolean(insights);
+  byId("ai-status").textContent = unavailable[metadata.gemini_status] || "Gemini insights are unavailable.";
+  chartRows = history;
+  byId("chart-panel").hidden = !history.some((row) => row.revenue !== null || row.expenses !== null);
+  byId("results").hidden = false;
+  drawChart();
+  byId("organization").focus();
+}
+
+byId("lookup").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = byId("ein");
+  const value = input.value.trim();
+  const error = byId("form-error");
+  error.hidden = true;
+  if (!/^(?:[0-9]{9}|[0-9]{2}-[0-9]{7})$/.test(value)) {
+    error.textContent = "Enter a nine-digit EIN, such as 01-0015091.";
+    error.hidden = false;
+    input.setAttribute("aria-invalid", "true");
+    input.focus();
+    return;
+  }
+  input.removeAttribute("aria-invalid");
+  byId("analyze").disabled = true;
+  byId("loading").hidden = false;
+  byId("results").hidden = true;
+  try {
+    const config = await configuration;
+    if (!config) throw new Error("Dashboard configuration is unavailable. Reload the page and try again.");
+    const headers = {"Content-Type": "application/json"};
+    if (config.api_key_required) headers["X-API-Key"] = byId("access-key").value;
+    const response = await fetch(config.analysis_url, {
+      method: "POST", headers, body: JSON.stringify({ein: value.replace("-", "")}),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "Financial analysis could not be completed.");
+    render(result);
+  } catch (failure) {
+    error.textContent = failure.message || "Financial analysis is unavailable. Try again.";
+    error.hidden = false;
+  } finally {
+    byId("loading").hidden = true;
+    byId("analyze").disabled = false;
+  }
+});
+new ResizeObserver(drawChart).observe(byId("chart-panel"));
