@@ -36,6 +36,19 @@ def financial_analysis(payload: FinancialRequest, request: Request) -> Financial
     return request.app.state.financial_analysis.analyze(payload.ein)
 
 
+@router.post("/bulk-categories", status_code=202)
+def start_bulk_categories(request: Request, generate_reports: bool = False) -> dict:
+    """Start a category run or return the run already in progress."""
+    return request.app.state.bulk_categories.start(generate_reports)
+
+
+@router.get("/bulk-categories/{run_id}")
+def bulk_category_progress(run_id: str, request: Request, response: Response) -> dict:
+    """Return progress and worksheet row outcomes for a category run."""
+    response.headers["Cache-Control"] = "no-store"
+    return request.app.state.bulk_categories.get(run_id)
+
+
 @router.get("/{organization_id}")
 def get(organization_id: OrganizationId, organizations: Service) -> OrganizationResponse:
     return organizations.get(organization_id)

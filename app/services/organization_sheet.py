@@ -29,11 +29,19 @@ class OrganizationSheet:
         self.growth_min = growth_min
         self.deficit_years = deficit_years
 
-    def lookup(self, organization_id: str | None, ein: str | None = None):
+    def read(self):
         if self.source is None:
             raise SpreadsheetError("Google organization worksheet is not configured", 503)
         table = self.google.read(self.source)
-        columns = validate_headers(table)
+        validate_headers(table)
+        return table
+
+    def category_label(self, rows):
+        return CATEGORY_LABELS[classify(rows, self.growth_min, self.deficit_years).classification]
+
+    def lookup(self, organization_id: str | None, ein: str | None = None):
+        table = self.read()
+        columns = table.columns()
         matches = []
         for row in range(len(table.rows)):
             key = table.value(row, columns["organization_key"])
@@ -86,8 +94,7 @@ class OrganizationSheet:
             additions.append("updated_at")
         if CATEGORY_COLUMN not in columns:
             additions.append(CATEGORY_COLUMN)
-        classification = classify(history(record.data), self.growth_min, self.deficit_years).classification
-        values[CATEGORY_COLUMN] = CATEGORY_LABELS[classification]
+        values[CATEGORY_COLUMN] = self.category_label(history(record.data))
         headers = {len(table.header) + index: name for index, name in enumerate(additions)}
         columns.update({name: index for index, name in headers.items()})
         changes = []

@@ -16,6 +16,7 @@ from app.core.logging import logger
 from app.db.connection import Database
 from app.integrations.google_sheets import spreadsheet_id
 from app.schemas.spreadsheet import Source, SourceType
+from app.services.bulk_categories import BulkCategories
 from app.services.financial_analysis import FinancialAnalysis
 from app.services.organization_service import OrganizationService
 from app.services.organization_sheet import OrganizationSheet
@@ -57,6 +58,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         growth_min=settings.financial_growth_min_pct, deficit_years=settings.financial_deficit_years,
     )
     app.state.organizations = OrganizationService(database, organization_sheet)
+    app.state.bulk_categories = BulkCategories(database, organization_sheet)
     app.state.financial_analysis = FinancialAnalysis(database, settings)
     app.include_router(router, prefix=settings.api_v1_prefix)
     dashboard = Path(__file__).with_name("dashboard")

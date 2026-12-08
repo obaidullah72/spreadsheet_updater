@@ -253,3 +253,101 @@ byId("sync-sheet").addEventListener("click", async () => {
 });
 
 new ResizeObserver(drawChart).observe(byId("chart-panel"));
+
+async function runBulkCategories(generateReports) {
+  const buttons = [byId("bulk-categories"), byId("bulk-categories-reports")];
+  const prompt = generateReports
+    ? "Run categories for every organization and look up public IRS filings by EIN where usable reports are missing?"
+    : "Run categories for every organization in the connected spreadsheet?";
+  if (buttons[0].disabled || !window.confirm(prompt)) return;
+  const status = byId("bulk-status");
+  const progress = byId("bulk-progress");
+  const issues = byId("bulk-issues");
+  const reports = byId("bulk-reports");
+  buttons.forEach((button) => { button.disabled = true; });
+  reports.hidden = true;
+  reports.open = false;
+  reports.querySelector("ul").replaceChildren();
+  status.hidden = false;
+  status.dataset.error = "false";
+  status.textContent = "Starting category run…";
+  progress.hidden = false;
+  progress.removeAttribute("value");
+  issues.hidden = true;
+  issues.open = false;
+  issues.querySelector("ul").replaceChildren();
+
+  try {
+    const config = await configuration;
+    if (!config) throw new Error("Dashboard configuration is unavailable.");
+    const headers = {};
+    if (config.api_key_required) headers["X-API-Key"] = byId("access-key").value;
+    const url = `${config.organization_url}/bulk-categories`;
+    const request = async (path, method) => {
+      const response = await fetch(path, {method, headers, signal: AbortSignal.timeout(10000)});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Category run status could not be loaded.");
+      return result;
+    };
+    let run = await request(generateReports ? `${url}?generate_reports=true` : url, "POST");
+    while (true) {
+      if (run.total !== null) {
+        progress.max = Math.max(run.total, 1);
+        progress.value = run.processed;
+      }
+      const reportsAvailable = Number.isInteger(run.reports_generated) && Array.isArray(run.reports)
+        && run.generate_reports !== false;
+      const counts = run.total === null ? "" : [
+        `${run.processed} of ${run.total} organizations processed`, `${run.successful} successful`,
+        `${run.updated} categories updated`, `${run.skipped} skipped`,
+        `${run.unavailable} with unavailable reports`, `${run.failed} failed`,
+        ...(generateReports && reportsAvailable ? [`${run.reports_generated} report${run.reports_generated === 1 ? "" : "s"} generated`] : []),
+      ].join(" · ");
+      if (run.status !== "running") {
+        const missingReports = generateReports && !reportsAvailable;
+        status.dataset.error = String(run.status === "failed" || missingReports);
+        const message = run.status === "failed" ? run.error
+          : run.failed ? "Category run completed with errors." : "Category run completed.";
+        status.textContent = [
+          message, counts,
+          missingReports ? "The server did not return report-generation results. Restart the backend with the updated code, then try again." : "",
+        ].filter(Boolean).join(" ");
+        const list = issues.querySelector("ul");
+        const runIssues = Array.isArray(run.issues) ? run.issues : [];
+        for (const issue of runIssues) {
+          const item = document.createElement("li");
+          item.textContent = `Row ${issue.row} — ${issue.reason}`;
+          list.append(item);
+        }
+        issues.hidden = !runIssues.length;
+        if (generateReports && reportsAvailable) {
+          const reportList = reports.querySelector("ul");
+          for (const report of run.reports) {
+            const item = add(reportList, "li");
+            const detail = add(item, "details");
+            add(detail, "summary", `${report.ein} · ${report.category} · ${report.source}`);
+            add(detail, "p", report.summary);
+            const years = add(detail, "ul");
+            for (const year of report.financial_history) {
+              add(years, "li", `${year.financial_year} · Revenue ${formatMoney(year.revenue)} · Expenses ${formatMoney(year.expenses)} · Net income ${formatMoney(year.net_income)}`);
+            }
+          }
+          reports.hidden = !run.reports.length;
+        }
+        break;
+      }
+      status.textContent = counts || "Reading organizations from Google Sheets…";
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      run = await request(`${url}/${encodeURIComponent(run.id)}`, "GET");
+    }
+  } catch (failure) {
+    status.dataset.error = "true";
+    status.textContent = failure.message || "Category run status could not be loaded.";
+  } finally {
+    progress.hidden = true;
+    buttons.forEach((button) => { button.disabled = false; });
+  }
+}
+
+byId("bulk-categories").addEventListener("click", () => runBulkCategories(false));
+byId("bulk-categories-reports").addEventListener("click", () => runBulkCategories(true));

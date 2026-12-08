@@ -73,3 +73,7 @@ summary { cursor: pointer; font-weight: 650; }
 .sync-button:hover { background: #cee6d9; }
 .sync-status { margin-bottom: 10px; color: var(--accent); }
 .sync-status[data-error="true"] { color: #842d20; }
+
+#bulk-categories, #bulk-categories-reports { margin-top: 16px; }
+#bulk-progress { display: block; width: min(100%, 420px); margin-top: 12px; }
+.hero #bulk-status[data-error="true"] { color: #ffd5c4; }
