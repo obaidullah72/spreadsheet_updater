@@ -254,11 +254,15 @@ byId("sync-sheet").addEventListener("click", async () => {
 
 new ResizeObserver(drawChart).observe(byId("chart-panel"));
 
-async function runBulkCategories(generateReports) {
-  const buttons = [byId("bulk-categories"), byId("bulk-categories-reports")];
-  const prompt = generateReports
-    ? "Run categories for every organization and look up public IRS filings by EIN where usable reports are missing?"
-    : "Run categories for every organization in the connected spreadsheet?";
+async function runBulkCategories(generateReports, matchByCompany = false) {
+  const buttons = [byId("bulk-categories"), byId("bulk-categories-reports"), byId("bulk-categories-company")];
+  let prompt = "Run categories for every organization in the connected spreadsheet?";
+  if (generateReports) {
+    prompt = "Run categories for every organization and look up public IRS filings by EIN where usable reports are missing?";
+  }
+  if (matchByCompany) {
+    prompt = "Look up public IRS filings by company name, city, and state and write financial categories for unique matches?";
+  }
   if (buttons[0].disabled || !window.confirm(prompt)) return;
   const status = byId("bulk-status");
   const progress = byId("bulk-progress");
@@ -286,10 +290,14 @@ async function runBulkCategories(generateReports) {
     const request = async (path, method) => {
       const response = await fetch(path, {method, headers, signal: AbortSignal.timeout(10000)});
       const result = await response.json();
+      if (matchByCompany && method === "POST" && [404, 405].includes(response.status)) {
+        throw new Error("Restart the backend to load the company-name category workflow.");
+      }
       if (!response.ok) throw new Error(result.error || "Category run status could not be loaded.");
       return result;
     };
-    let run = await request(generateReports ? `${url}?generate_reports=true` : url, "POST");
+    const startUrl = matchByCompany ? `${url}/company` : generateReports ? `${url}?generate_reports=true` : url;
+    let run = await request(startUrl, "POST");
     while (true) {
       if (run.total !== null) {
         progress.max = Math.max(run.total, 1);
@@ -300,13 +308,13 @@ async function runBulkCategories(generateReports) {
       const counts = run.total === null ? "" : [
         `${run.processed} of ${run.total} organizations processed`, `${run.successful} successful`,
         `${run.updated} categories updated`, `${run.skipped} skipped`,
-        `${run.unavailable} with unavailable reports`, `${run.failed} failed`,
+        `${run.unavailable} without ${matchByCompany ? "usable public filings" : "available reports"}`, `${run.failed} failed`,
         ...(generateReports && reportsAvailable ? [`${run.reports_generated} report${run.reports_generated === 1 ? "" : "s"} generated`] : []),
       ].join(" · ");
       if (run.status !== "running") {
         const missingReports = generateReports && !reportsAvailable;
         status.dataset.error = String(run.status === "failed" || missingReports);
-        const message = run.status === "failed" ? run.error
+        const message = run.status === "failed" ? bulkCategoryError(run.error, matchByCompany)
           : run.failed ? "Category run completed with errors." : "Category run completed.";
         status.textContent = [
           message, counts,
@@ -349,5 +357,13 @@ async function runBulkCategories(generateReports) {
   }
 }
 
+function bulkCategoryError(error, matchByCompany) {
+  if (!matchByCompany && error === "Organization worksheet is missing required identity or name headers") {
+    return "This worksheet is missing the required EIN-based columns. Choose Run Categories by Company Name for a sheet with Company, Company City, and Company State.";
+  }
+  return error;
+}
+
 byId("bulk-categories").addEventListener("click", () => runBulkCategories(false));
 byId("bulk-categories-reports").addEventListener("click", () => runBulkCategories(true));
+byId("bulk-categories-company").addEventListener("click", () => runBulkCategories(false, true));

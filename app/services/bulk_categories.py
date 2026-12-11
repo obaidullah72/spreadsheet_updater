@@ -7,15 +7,20 @@ from uuid import uuid4
 
 from app.core.exceptions import SpreadsheetError
 from app.core.logging import logger
-from app.integrations.propublica import fetch_filings
+from app.integrations.propublica import fetch_filings, find_eins
 from app.repositories.organization_repository import OrganizationRepository
 from app.schemas.organization import normalize_ein
-from app.schemas.spreadsheet import CellChange, same_value
+from app.schemas.spreadsheet import CellChange, Source, same_value
 from app.services.financial_analysis import classify, history
 from app.services.organization_mapping import from_row
 from app.services.organization_sheet import CATEGORY_COLUMN, CATEGORY_LABELS
 
 BATCH_SIZE = 100
+COMPANY_FIELDS = ("Company", "Company City", "Company State")
+
+
+def company_identity(table, row, columns):
+    return tuple(str(table.value(row, columns[name]) or "").strip() for name in COMPANY_FIELDS)
 
 
 def retry(operation):
@@ -37,10 +42,14 @@ class BulkCategories:
         self.current = None
         self.recent = {}
 
-    def start(self, generate_reports=False):
+    def start(self, generate_reports=False, match_by_company=False):
+        if generate_reports and match_by_company:
+            raise SpreadsheetError("Choose one category run mode")
         with self.lock:
             if self.current is not None and self.current["status"] == "running":
-                if self.current["generate_reports"] != generate_reports:
+                if (self.current["generate_reports"], self.current["match_by_company"]) != (
+                    generate_reports, match_by_company,
+                ):
                     raise SpreadsheetError("A different category run is already in progress", 409)
                 return self.snapshot(self.current)
             if self.current is not None:
@@ -51,9 +60,11 @@ class BulkCategories:
                 id=uuid4().hex, status="running", total=None, processed=0,
                 successful=0, updated=0, skipped=0, unavailable=0, failed=0,
                 generate_reports=generate_reports, reports_generated=0, reports=[], issues=[], error=None,
+                match_by_company=match_by_company,
             )
             try:
-                Thread(target=self.run, args=(generate_reports,), name="bulk-categories", daemon=True).start()
+                Thread(target=self.run, args=(generate_reports, match_by_company),
+                       name="bulk-categories", daemon=True).start()
             except RuntimeError:
                 self.current.update(status="failed", error="The category worker could not start.")
             return self.snapshot(self.current)
@@ -115,16 +126,19 @@ class BulkCategories:
             self.current["reports"].append(report)
         return report["category"]
 
-    def write(self, sheet_id, pending):
+    def write(self, sheet_id, pending, source=None):
         try:
-            with self.database.transaction() as session:
-                self.repository.lock_sheet(session)
-                unchanged, updated = self.write_current(sheet_id, pending)
+            if source and self.database.engine is None:
+                unchanged, updated = self.write_current(sheet_id, pending, source)
+            else:
+                with self.database.transaction() as session:
+                    self.repository.lock_sheet(session)
+                    unchanged, updated = self.write_current(sheet_id, pending, source)
         except SpreadsheetError as exc:
             if not exc.uncertain and exc.status_code in {409, 422} and len(pending) > 1:
                 middle = len(pending) // 2
-                self.write(sheet_id, pending[:middle])
-                self.write(sheet_id, pending[middle:])
+                self.write(sheet_id, pending[:middle], source)
+                self.write(sheet_id, pending[middle:], source)
                 return
             self.record([row for row, _, _ in pending], "failed", str(exc))
 
@@ -132,9 +146,9 @@ class BulkCategories:
             self.record(unchanged, "successful")
             self.record(updated, "updated")
 
-    def write_current(self, sheet_id, pending):
-        source = self.sheet.source
-        table = retry(self.sheet.read)
+    def write_current(self, sheet_id, pending, company_source=None):
+        source = company_source or self.sheet.source
+        table = retry(lambda: self.sheet.google.read(source)) if company_source else retry(self.sheet.read)
         if table.sheet_id != sheet_id:
             raise SpreadsheetError("The configured worksheet changed during the run", 404)
         columns = table.columns()
@@ -142,13 +156,15 @@ class BulkCategories:
                     else max(len(table.header), max(map(len, table.rows), default=0)))
         headers = {} if CATEGORY_COLUMN in columns else {category: CATEGORY_COLUMN}
         changes, unchanged = [], []
-        for row, ein, label in pending:
+        for row, identity, label in pending:
             try:
-                current_ein = normalize_ein(table.value(row, columns["ein"]), from_sheet=True)
-            except (IndexError, SpreadsheetError):
-                current_ein = None
-            if current_ein != ein:
-                raise SpreadsheetError("Worksheet row no longer matches its original EIN", 409)
+                current = (company_identity(table, row, columns) if company_source
+                           else normalize_ein(table.value(row, columns["ein"]), from_sheet=True))
+            except (IndexError, KeyError, SpreadsheetError):
+                current = None
+            if current != identity:
+                field = "company name and location" if company_source else "EIN"
+                raise SpreadsheetError(f"Worksheet row no longer matches its original {field}", 409)
             if table.protected(row + 1, category):
                 raise SpreadsheetError("Worksheet Categories cell is controlled by a formula", 409)
             if same_value(table.value(row, category), label):
@@ -159,8 +175,65 @@ class BulkCategories:
             retry(lambda: self.sheet.google.write(source, table, changes, preserve_formulas=True, headers=headers))
         return unchanged, [change.row for change in changes]
 
-    def run(self, generate_reports):
+    def categorize_companies(self):
+        source = self.sheet.source
+        if source is None:
+            raise SpreadsheetError("Google organization worksheet is not configured", 503)
+        titles = retry(lambda: self.sheet.google.grid_titles(str(source.reference)))
+        if source.sheet_name not in titles:
+            if len(titles) != 1:
+                raise SpreadsheetError("Set GOOGLE_WORKSHEET_NAME to the company worksheet title")
+            source = Source(source.source_type, source.reference, titles[0])
+        table = retry(lambda: self.sheet.google.read(source))
+        columns = table.columns()
+        if not set(COMPANY_FIELDS) <= columns.keys():
+            raise SpreadsheetError("The company worksheet requires Company, Company City, and Company State columns")
+        listed = [row for row, values in enumerate(table.rows)
+                  if any(value not in (None, "") for value in values)]
+        with self.lock:
+            self.current["total"] = len(listed)
+        groups = defaultdict(list)
+        for row in listed:
+            identity = company_identity(table, row, columns)
+            if all(identity):
+                groups[identity].append(row)
+            else:
+                self.record([row], "skipped", "Missing company name, city, or state")
+
+        histories = {}
+        pending = []
+        for identity, rows in groups.items():
+            try:
+                matches = retry(lambda: find_eins(*identity))
+                if len(matches) != 1:
+                    reason = "Multiple public organizations match" if matches else "No matching public organization"
+                    self.record(rows, "unavailable", reason)
+                    continue
+                ein = next(iter(matches))
+                if ein not in histories:
+                    histories[ein] = history(retry(lambda: fetch_filings(ein)))
+                years = histories[ein]
+                if not any(year.net_income is not None for year in years):
+                    self.record(rows, "unavailable", "Matched organization has no usable public financial figures")
+                    continue
+                label = self.sheet.category_label(years)
+            except SpreadsheetError as exc:
+                self.record(rows, "failed", str(exc))
+                continue
+            pending.extend((row, identity, label) for row in rows)
+            while len(pending) >= BATCH_SIZE:
+                self.write(table.sheet_id, pending[:BATCH_SIZE], source)
+                del pending[:BATCH_SIZE]
+        if pending:
+            self.write(table.sheet_id, pending, source)
+
+    def run(self, generate_reports, match_by_company=False):
         try:
+            if match_by_company:
+                self.categorize_companies()
+                with self.lock:
+                    self.current["status"] = "completed"
+                return
             table = retry(self.sheet.read)
             columns = table.columns()
             ein_column = columns["ein"]

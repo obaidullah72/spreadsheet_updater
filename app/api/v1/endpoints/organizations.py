@@ -37,9 +37,17 @@ def financial_analysis(payload: FinancialRequest, request: Request) -> Financial
 
 
 @router.post("/bulk-categories", status_code=202)
-def start_bulk_categories(request: Request, generate_reports: bool = False) -> dict:
+def start_bulk_categories(
+    request: Request, generate_reports: bool = False, match_by_company: bool = False,
+) -> dict:
     """Start a category run or return the run already in progress."""
-    return request.app.state.bulk_categories.start(generate_reports)
+    return request.app.state.bulk_categories.start(generate_reports, match_by_company)
+
+
+@router.post("/bulk-categories/company", status_code=202)
+def start_company_categories(request: Request) -> dict:
+    """Start a category run using company names and locations."""
+    return request.app.state.bulk_categories.start(match_by_company=True)
 
 
 @router.get("/bulk-categories/{run_id}")

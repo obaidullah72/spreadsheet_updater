@@ -97,6 +97,18 @@ assert.match(report.querySelector().children[0].children[0].children[0].textCont
 assert.equal(button.disabled, false);
 assert.equal(reportButton.disabled, false);
 
+nextPoll = null;
+const companyButton = get("bulk-categories-company");
+const companyRequest = companyButton.click();
+assert.equal(button.disabled, true);
+assert.equal(companyButton.disabled, true);
+while (!nextPoll) await new Promise(setImmediate);
+assert.equal(requests.at(-1)[0], "/orgs/bulk-categories/company");
+nextPoll();
+await companyRequest;
+assert.match(status.textContent, /without usable public filings/);
+assert.equal(companyButton.disabled, false);
+
 legacyRun = true;
 nextPoll = null;
 const legacyRequest = reportButton.click();

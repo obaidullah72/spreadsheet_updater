@@ -63,6 +63,16 @@ class GoogleSheetsService:
             return build_client(self.credentials_path, self.auth_mode)
         return build_client(self.credentials_path)
 
+    def grid_titles(self, reference: str) -> list[str]:
+        api = self.client().spreadsheets()
+        data = execute(lambda: api.get(
+            spreadsheetId=reference, fields="sheets(properties(title,sheetType))",
+        ))
+        return [
+            tab["properties"]["title"] for tab in data.get("sheets", [])
+            if tab["properties"].get("sheetType", "GRID") == "GRID"
+        ]
+
     def status(self, source: Source | None) -> dict:
         state = {
             "status": "unavailable", "authentication": "not_checked",
