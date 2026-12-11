@@ -298,6 +298,7 @@ async function runBulkCategories(generateReports, matchByCompany = false) {
     };
     const startUrl = matchByCompany ? `${url}/company` : generateReports ? `${url}?generate_reports=true` : url;
     let run = await request(startUrl, "POST");
+    let displayedIssues = 0;
     while (true) {
       if (run.total !== null) {
         progress.max = Math.max(run.total, 1);
@@ -311,6 +312,13 @@ async function runBulkCategories(generateReports, matchByCompany = false) {
         `${run.unavailable} without ${matchByCompany ? "usable public filings" : "available reports"}`, `${run.failed} failed`,
         ...(generateReports && reportsAvailable ? [`${run.reports_generated} report${run.reports_generated === 1 ? "" : "s"} generated`] : []),
       ].join(" · ");
+      const runIssues = Array.isArray(run.issues) ? run.issues : [];
+      const list = issues.querySelector("ul");
+      for (const issue of runIssues.slice(displayedIssues)) {
+        add(list, "li", `Row ${issue.row} — ${issue.reason}`);
+      }
+      displayedIssues = runIssues.length;
+      issues.hidden = !displayedIssues;
       if (run.status !== "running") {
         const missingReports = generateReports && !reportsAvailable;
         status.dataset.error = String(run.status === "failed" || missingReports);
@@ -320,14 +328,6 @@ async function runBulkCategories(generateReports, matchByCompany = false) {
           message, counts,
           missingReports ? "The server did not return report-generation results. Restart the backend with the updated code, then try again." : "",
         ].filter(Boolean).join(" ");
-        const list = issues.querySelector("ul");
-        const runIssues = Array.isArray(run.issues) ? run.issues : [];
-        for (const issue of runIssues) {
-          const item = document.createElement("li");
-          item.textContent = `Row ${issue.row} — ${issue.reason}`;
-          list.append(item);
-        }
-        issues.hidden = !runIssues.length;
         if (generateReports && reportsAvailable) {
           const reportList = reports.querySelector("ul");
           for (const report of run.reports) {

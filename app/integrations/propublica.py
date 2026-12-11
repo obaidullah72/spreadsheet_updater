@@ -56,6 +56,11 @@ def find_eins(name: str, city: str, state: str) -> set[str]:
             response = httpx.get(SEARCH_ENDPOINT, params={**params, "page": page}, timeout=10)
             if response.status_code == 429:
                 raise SpreadsheetError("Public organization search is rate limited", 503)
+            if response.status_code == 404 and page == 0:
+                payload = response.json()
+                if (isinstance(payload, dict) and payload.get("total_results") == 0
+                        and payload.get("organizations") == []):
+                    return set()
             response.raise_for_status()
             payload = response.json()
         except (httpx.HTTPError, ValueError):

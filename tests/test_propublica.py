@@ -4,6 +4,17 @@ from app.integrations import propublica
 from app.services.financial_analysis import history
 
 
+def test_company_search_treats_documented_empty_404_as_no_match(monkeypatch):
+    def get(url, **kwargs):
+        return httpx.Response(404, request=httpx.Request("GET", url), json={
+            "total_results": 0, "num_pages": 0, "organizations": [],
+        })
+
+    monkeypatch.setattr(propublica, "sleep", lambda seconds: None)
+    monkeypatch.setattr(propublica.httpx, "get", get)
+    assert propublica.find_eins("Missing Company", "Albany", "NY") == set()
+
+
 def test_company_search_checks_every_page_for_same_location(monkeypatch):
     def get(url, *, params, timeout):
         assert url == propublica.SEARCH_ENDPOINT

@@ -16,6 +16,7 @@ from app.services.organization_mapping import from_row
 from app.services.organization_sheet import CATEGORY_COLUMN, CATEGORY_LABELS
 
 BATCH_SIZE = 100
+COMPANY_BATCH_SIZE = 10
 COMPANY_FIELDS = ("Company", "Company City", "Company State")
 
 
@@ -71,7 +72,8 @@ class BulkCategories:
 
     @staticmethod
     def snapshot(run):
-        return {**run, "issues": [] if run["status"] == "running" else list(run["issues"]),
+        show_issues = run["match_by_company"] or run["status"] != "running"
+        return {**run, "issues": list(run["issues"]) if show_issues else [],
                 "reports": [] if run["status"] == "running" else list(run["reports"])}
 
     def get(self, run_id):
@@ -128,7 +130,7 @@ class BulkCategories:
 
     def write(self, sheet_id, pending, source=None):
         try:
-            if source and self.database.engine is None:
+            if source:
                 unchanged, updated = self.write_current(sheet_id, pending, source)
             else:
                 with self.database.transaction() as session:
@@ -198,11 +200,15 @@ class BulkCategories:
             if all(identity):
                 groups[identity].append(row)
             else:
-                self.record([row], "skipped", "Missing company name, city, or state")
+                missing = ", ".join(field for field, value in zip(COMPANY_FIELDS, identity) if not value)
+                self.record([row], "skipped", f"Missing worksheet fields: {missing}")
 
         histories = {}
         pending = []
-        for identity, rows in groups.items():
+        for index, (identity, rows) in enumerate(groups.items()):
+            if index % COMPANY_BATCH_SIZE == 0 and pending:
+                self.write(table.sheet_id, pending, source)
+                pending.clear()
             try:
                 matches = retry(lambda: find_eins(*identity))
                 if len(matches) != 1:
@@ -221,9 +227,9 @@ class BulkCategories:
                 self.record(rows, "failed", str(exc))
                 continue
             pending.extend((row, identity, label) for row in rows)
-            while len(pending) >= BATCH_SIZE:
-                self.write(table.sheet_id, pending[:BATCH_SIZE], source)
-                del pending[:BATCH_SIZE]
+            while len(pending) >= COMPANY_BATCH_SIZE:
+                self.write(table.sheet_id, pending[:COMPANY_BATCH_SIZE], source)
+                del pending[:COMPANY_BATCH_SIZE]
         if pending:
             self.write(table.sheet_id, pending, source)
 

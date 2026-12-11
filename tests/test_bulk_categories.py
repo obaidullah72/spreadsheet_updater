@@ -13,7 +13,7 @@ from app.services.organization_mapping import REQUIRED_HEADERS
 
 
 def test_bulk_categories_by_company_updates_only_unique_matches(monkeypatch):
-    app = create_app(Settings(_env_file=None, database_url=None, api_key=None,
+    app = create_app(Settings(_env_file=None, database_url="postgresql://localhost/test", api_key=None,
                               google_spreadsheet_id="test", google_worksheet_name="Org"))
     bulk = app.state.bulk_categories
     table = GoogleTable(
@@ -35,6 +35,10 @@ def test_bulk_categories_by_company_updates_only_unique_matches(monkeypatch):
         assert headers == {4: "Categories"}
         writes.extend((change.row, change.column, change.value) for change in changes)
 
+    def unavailable_database():
+        raise SpreadsheetError("PostgreSQL operation failed", 503)
+
+    monkeypatch.setattr(bulk.database, "transaction", unavailable_database)
     monkeypatch.setattr(bulk.sheet.google, "grid_titles", lambda reference: ["Contacts"])
     monkeypatch.setattr(bulk.sheet.google, "read", lambda source: table)
     monkeypatch.setattr(bulk.sheet.google, "write", write)
@@ -53,6 +57,7 @@ def test_bulk_categories_by_company_updates_only_unique_matches(monkeypatch):
 
     assert result["status"] == "completed"
     assert (result["updated"], result["unavailable"], result["skipped"]) == (2, 2, 1)
+    assert {"row": 6, "outcome": "skipped", "reason": "Missing worksheet fields: Company City"} in result["issues"]
     assert len(lookups) == 3
     assert writes == [(0, 4, "Deficit"), (1, 4, "Deficit")]
 
