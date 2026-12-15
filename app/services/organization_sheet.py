@@ -13,7 +13,7 @@ from app.services.organization_mapping import OrganizationRecord, encode_date, f
 CATEGORY_COLUMN = "Categories"
 CATEGORY_LABELS = {
     "growth": "Growth",
-    "low": "Low cash",
+    "low": "Low Cash",
     "deficit": "Deficit",
     "insufficient_data": "Insufficient Data",
 }

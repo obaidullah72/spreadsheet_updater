@@ -18,6 +18,7 @@ from app.services.organization_sheet import CATEGORY_COLUMN, CATEGORY_LABELS
 BATCH_SIZE = 100
 COMPANY_BATCH_SIZE = 10
 COMPANY_FIELDS = ("Company", "Company City", "Company State")
+EIN_COLUMN = "EIN"
 
 
 def company_identity(table, row, columns):
@@ -142,7 +143,7 @@ class BulkCategories:
                 self.write(sheet_id, pending[:middle], source)
                 self.write(sheet_id, pending[middle:], source)
                 return
-            self.record([row for row, _, _ in pending], "failed", str(exc))
+            self.record([item[0] for item in pending], "failed", str(exc))
 
         else:
             self.record(unchanged, "successful")
@@ -154,11 +155,25 @@ class BulkCategories:
         if table.sheet_id != sheet_id:
             raise SpreadsheetError("The configured worksheet changed during the run", 404)
         columns = table.columns()
-        category = (columns[CATEGORY_COLUMN] if CATEGORY_COLUMN in columns
-                    else max(len(table.header), max(map(len, table.rows), default=0)))
-        headers = {} if CATEGORY_COLUMN in columns else {category: CATEGORY_COLUMN}
+        next_column = max(len(table.header), max(map(len, table.rows), default=0))
+        headers = {}
+        if CATEGORY_COLUMN in columns:
+            category = columns[CATEGORY_COLUMN]
+        else:
+            category = next_column
+            headers[category] = CATEGORY_COLUMN
+            next_column += 1
+        ein_column = None
+        if company_source:
+            if EIN_COLUMN in columns:
+                ein_column = columns[EIN_COLUMN]
+            else:
+                ein_column = next_column
+                headers[ein_column] = EIN_COLUMN
         changes, unchanged = [], []
-        for row, identity, label in pending:
+        for item in pending:
+            row, identity, label = item[:3]
+            ein_value = item[3] if company_source else None
             try:
                 current = (company_identity(table, row, columns) if company_source
                            else normalize_ein(table.value(row, columns["ein"]), from_sheet=True))
@@ -169,13 +184,21 @@ class BulkCategories:
                 raise SpreadsheetError(f"Worksheet row no longer matches its original {field}", 409)
             if table.protected(row + 1, category):
                 raise SpreadsheetError("Worksheet Categories cell is controlled by a formula", 409)
-            if same_value(table.value(row, category), label):
-                unchanged.append(row)
-            else:
+            row_changed = False
+            if not same_value(table.value(row, category), label):
                 changes.append(CellChange(row, category, label))
+                row_changed = True
+            if ein_column is not None:
+                if table.protected(row + 1, ein_column):
+                    raise SpreadsheetError("Worksheet EIN cell is controlled by a formula", 409)
+                if not same_value(table.value(row, ein_column), ein_value):
+                    changes.append(CellChange(row, ein_column, ein_value))
+                    row_changed = True
+            if not row_changed:
+                unchanged.append(row)
         if changes:
             retry(lambda: self.sheet.google.write(source, table, changes, preserve_formulas=True, headers=headers))
-        return unchanged, [change.row for change in changes]
+        return unchanged, list(dict.fromkeys(change.row for change in changes))
 
     def categorize_companies(self):
         source = self.sheet.source
@@ -219,14 +242,17 @@ class BulkCategories:
                 if ein not in histories:
                     histories[ein] = history(retry(lambda: fetch_filings(ein)))
                 years = histories[ein]
-                if not any(year.net_income is not None for year in years):
-                    self.record(rows, "unavailable", "Matched organization has no usable public financial figures")
+                classification = classify(years, self.sheet.growth_min, self.sheet.deficit_years)
+                if classification.classification not in {"growth", "low", "deficit"}:
+                    reason = (classification.summary if any(year.net_income is not None for year in years)
+                              else "Matched organization has no usable public financial figures")
+                    self.record(rows, "unavailable", reason)
                     continue
-                label = self.sheet.category_label(years)
+                label = CATEGORY_LABELS[classification.classification]
             except SpreadsheetError as exc:
                 self.record(rows, "failed", str(exc))
                 continue
-            pending.extend((row, identity, label) for row in rows)
+            pending.extend((row, identity, label, ein) for row in rows)
             while len(pending) >= COMPANY_BATCH_SIZE:
                 self.write(table.sheet_id, pending[:COMPANY_BATCH_SIZE], source)
                 del pending[:COMPANY_BATCH_SIZE]

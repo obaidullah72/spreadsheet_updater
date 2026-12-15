@@ -32,7 +32,7 @@ def test_bulk_categories_by_company_updates_only_unique_matches(monkeypatch):
     def write(source, table, changes, *, preserve_formulas, headers):
         assert source.sheet_name == "Contacts"
         assert preserve_formulas
-        assert headers == {4: "Categories"}
+        assert headers == {4: "Categories", 5: "EIN"}
         writes.extend((change.row, change.column, change.value) for change in changes)
 
     def unavailable_database():
@@ -59,7 +59,51 @@ def test_bulk_categories_by_company_updates_only_unique_matches(monkeypatch):
     assert (result["updated"], result["unavailable"], result["skipped"]) == (2, 2, 1)
     assert {"row": 6, "outcome": "skipped", "reason": "Missing worksheet fields: Company City"} in result["issues"]
     assert len(lookups) == 3
-    assert writes == [(0, 4, "Deficit"), (1, 4, "Deficit")]
+    assert writes == [(0, 4, "Deficit"), (0, 5, "010000003"), (1, 4, "Deficit"), (1, 5, "010000003")]
+
+
+def test_bulk_categories_by_company_assigns_low_cash_and_skips_insufficient_data(monkeypatch):
+    app = create_app(Settings(_env_file=None, database_url="postgresql://localhost/test", api_key=None,
+                              google_spreadsheet_id="test", google_worksheet_name="Org"))
+    bulk = app.state.bulk_categories
+    table = GoogleTable(
+        ["Company", "Company City", "Company State"],
+        [["Steady Org", "Albany", "NY"], ["Single Year Org", "Albany", "NY"]],
+        1, [],
+    )
+    writes = []
+
+    def search(name, city, state):
+        return {"Steady Org": {"010000010"}, "Single Year Org": {"010000011"}}[name]
+
+    def filings(ein):
+        if ein == "010000010":
+            return {"historical_filings": [
+                {"tax_year": 2023, "total_revenue": 100, "total_expenses": 90},
+                {"tax_year": 2024, "total_revenue": 100, "total_expenses": 90},
+            ]}
+        return {"historical_filings": [{"tax_year": 2024, "total_revenue": 100, "total_expenses": 90}]}
+
+    def write(source, table, changes, *, preserve_formulas, headers):
+        assert headers == {3: "Categories", 4: "EIN"}
+        writes.extend((change.row, change.column, change.value) for change in changes)
+
+    monkeypatch.setattr(bulk.sheet.google, "grid_titles", lambda reference: ["Org"])
+    monkeypatch.setattr(bulk.sheet.google, "read", lambda source: table)
+    monkeypatch.setattr(bulk.sheet.google, "write", write)
+    monkeypatch.setattr("app.services.bulk_categories.find_eins", search)
+    monkeypatch.setattr("app.services.bulk_categories.fetch_filings", filings)
+
+    base = "/api/v1/organizations/bulk-categories"
+    with TestClient(app) as client:
+        result = client.post(base + "/company").json()
+        deadline = monotonic() + 5
+        while result["status"] == "running" and monotonic() < deadline:
+            result = client.get(f"{base}/{result['id']}").json()
+
+    assert result["status"] == "completed"
+    assert (result["updated"], result["unavailable"]) == (1, 1)
+    assert writes == [(0, 3, "Low Cash"), (0, 4, "010000010")]
 
 
 def test_bulk_categories_across_batches(monkeypatch):
