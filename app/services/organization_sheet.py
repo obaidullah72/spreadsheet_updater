@@ -11,10 +11,11 @@ from app.services.organization_mapping import OrganizationRecord, encode_date, f
 
 
 CATEGORY_COLUMN = "Categories"
+SUMMARY_COLUMN = "Financial Summary"
 CATEGORY_LABELS = {
     "growth": "Growth",
-    "low": "Low cash",
-    "deficit": "Deficit",
+    "low": "Low",
+    "deficit": "Cash Deficit",
     "insufficient_data": "Insufficient Data",
 }
 
