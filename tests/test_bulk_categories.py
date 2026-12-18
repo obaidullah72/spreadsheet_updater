@@ -32,7 +32,7 @@ def test_bulk_categories_by_company_updates_only_unique_matches(monkeypatch):
     def write(source, table, changes, *, preserve_formulas, headers):
         assert source.sheet_name == "Contacts"
         assert preserve_formulas
-        assert headers == {4: "Categories", 5: "EIN"}
+        assert headers == {4: "Categories", 5: "EIN", 6: "Financial Summary"}
         writes.extend((change.row, change.column, change.value) for change in changes)
 
     def unavailable_database():
@@ -59,7 +59,10 @@ def test_bulk_categories_by_company_updates_only_unique_matches(monkeypatch):
     assert (result["updated"], result["unavailable"], result["skipped"]) == (2, 2, 1)
     assert {"row": 6, "outcome": "skipped", "reason": "Missing worksheet fields: Company City"} in result["issues"]
     assert len(lookups) == 3
-    assert writes == [(0, 4, "Deficit"), (0, 5, "010000003"), (1, 4, "Deficit"), (1, 5, "010000003")]
+    assert writes == [
+        (0, 4, "Cash Deficit"), (0, 5, "010000003"), (0, 6, "FY2024: Rev $100, Exp $120, Net -$20"),
+        (1, 4, "Cash Deficit"), (1, 5, "010000003"), (1, 6, "FY2024: Rev $100, Exp $120, Net -$20"),
+    ]
 
 
 def test_bulk_categories_by_company_assigns_low_cash_and_skips_insufficient_data(monkeypatch):
@@ -85,9 +88,13 @@ def test_bulk_categories_by_company_assigns_low_cash_and_skips_insufficient_data
         return {"historical_filings": [{"tax_year": 2024, "total_revenue": 100, "total_expenses": 90}]}
 
     def write(source, table, changes, *, preserve_formulas, headers):
-        assert headers == {3: "Categories", 4: "EIN"}
+        assert headers == {3: "Categories", 4: "EIN", 5: "Financial Summary"}
         writes.extend((change.row, change.column, change.value) for change in changes)
 
+    def unavailable_database():
+        raise SpreadsheetError("PostgreSQL operation failed", 500)
+
+    monkeypatch.setattr(bulk.database, "transaction", unavailable_database)
     monkeypatch.setattr(bulk.sheet.google, "grid_titles", lambda reference: ["Org"])
     monkeypatch.setattr(bulk.sheet.google, "read", lambda source: table)
     monkeypatch.setattr(bulk.sheet.google, "write", write)
@@ -103,7 +110,11 @@ def test_bulk_categories_by_company_assigns_low_cash_and_skips_insufficient_data
 
     assert result["status"] == "completed"
     assert (result["updated"], result["unavailable"]) == (1, 1)
-    assert writes == [(0, 3, "Low Cash"), (0, 4, "010000010")]
+    assert writes == [
+        (0, 3, "Low"),
+        (0, 4, "010000010"),
+        (0, 5, "FY2023: Rev $100, Exp $90, Net +$10 | FY2024: Rev $100, Exp $90, Net +$10 (+0.0% YoY)"),
+    ]
 
 
 def test_bulk_categories_across_batches(monkeypatch):
@@ -295,7 +306,7 @@ def test_report_run_uses_worksheet_then_public_filings(monkeypatch):
     assert run["reports_generated"] == 2
     assert run["unavailable"] == run["failed"] == 1
     assert public_eins == ["010000003", "120000004", "120000005"]
-    assert [row[3] for row in table.rows] == ["Deficit", "Deficit", "Growth", "Growth", "Prior", "Prior"]
+    assert [row[3] for row in table.rows] == ["Cash Deficit", "Cash Deficit", "Growth", "Growth", "Prior", "Prior"]
     assert [row[-1] for row in table.rows] == ["Keep"] * 6
     assert [report["source"] for report in run["reports"]] == ["Google Sheets", "ProPublica"]
     assert run["reports"][1]["rows"] == [4, 5]

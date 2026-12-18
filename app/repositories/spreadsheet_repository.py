@@ -1,6 +1,6 @@
 """In-memory source registry and transaction boundaries for spreadsheet operations."""
 
-import fcntl
+import portalocker
 import os
 import stat
 from collections.abc import Callable, Iterator
@@ -64,7 +64,7 @@ class SpreadsheetRepository:
             raise SpreadsheetError("Spreadsheet directory is inaccessible", 403) from None
         try:
             try:
-                fcntl.flock(directory, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+                portalocker.flock(directory, portalocker.LOCK_EX if write else portalocker.LOCK_SH)
             except OSError:
                 raise SpreadsheetError("Could not lock spreadsheet directory", 503) from None
             yield

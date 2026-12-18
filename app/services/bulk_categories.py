@@ -1,28 +1,46 @@
 """Background category runs for the configured organization worksheet."""
 
 from collections import defaultdict
+from datetime import datetime, timezone
 from threading import Lock, Thread
 from time import sleep
 from uuid import uuid4
 
 from app.core.exceptions import SpreadsheetError
 from app.core.logging import logger
+from app.db.models import Organization
 from app.integrations.propublica import fetch_filings, find_eins
 from app.repositories.organization_repository import OrganizationRepository
 from app.schemas.organization import normalize_ein
 from app.schemas.spreadsheet import CellChange, Source, same_value
-from app.services.financial_analysis import classify, history
-from app.services.organization_mapping import from_row
-from app.services.organization_sheet import CATEGORY_COLUMN, CATEGORY_LABELS
+from app.services.organization_sheet import CATEGORY_LABELS, classify, history
+from app.services.organization_mapping import from_row, merge_records
+from app.services.organization_sheet import CATEGORY_COLUMN
 
 BATCH_SIZE = 100
 COMPANY_BATCH_SIZE = 10
-COMPANY_FIELDS = ("Company", "Company City", "Company State")
+ALL_COMPANY_COLUMNS = (
+    "Company", "Company Name for Emails", "Email",
+    "City", "Company City", "State", "Company State",
+    "Company Address", "Country", "Website", "Annual Revenue",
+)
 EIN_COLUMN = "EIN"
 
 
+def format_ein(ein: str) -> str:
+    digits = "".join(ch for ch in str(ein) if ch.isdigit()).zfill(9)
+    return f"{digits[:2]}-{digits[2:]}"
+
+
+def _cell(table, row, columns, name) -> str:
+    idx = columns.get(name)
+    if idx is None:
+        return ""
+    return str(table.value(row, idx) or "").strip()
+
+
 def company_identity(table, row, columns):
-    return tuple(str(table.value(row, columns[name]) or "").strip() for name in COMPANY_FIELDS)
+    return tuple(_cell(table, row, columns, name) for name in ALL_COMPANY_COLUMNS)
 
 
 def retry(operation):
@@ -100,6 +118,50 @@ class BulkCategories:
             organization = self.repository.by_ein(session, ein)
             return history(organization.data) if organization else []
 
+    def get_or_fetch_history(self, ein: str, identity: tuple):
+        try:
+            stored = retry(lambda: self.stored_history(ein))
+            if any(year.net_income is not None for year in stored):
+                return stored
+        except Exception:
+            pass
+        fetched = retry(lambda: fetch_filings(ein))
+        years = history(fetched)
+        if fetched:
+            name = identity[0] or identity[1] or f"EIN {ein}"
+            payload = {
+                "filing": {
+                    "filer_business_name": name,
+                    "filer_ein": ein,
+                    "filer_city": identity[4] or identity[3] or None,
+                    "filer_state": identity[6] or identity[5] or None,
+                    "filer_address_line1": identity[7] or None,
+                    "filer_email": identity[2] or None,
+                },
+                **fetched,
+            }
+            try:
+                with self.database.transaction() as session:
+                    existing = self.repository.by_ein(session, ein)
+                    now = datetime.now(timezone.utc)
+                    if existing:
+                        existing.data = merge_records(existing.data, payload)
+                        existing.db_status = "synced"
+                        existing.db_synced_at = now
+                        existing.db_error = None
+                    else:
+                        session.add(Organization(
+                            organization_id=f"ein:{ein}",
+                            ein=ein,
+                            name=name,
+                            data=payload,
+                            db_status="synced",
+                            db_synced_at=now,
+                        ))
+            except Exception as exc:
+                logger.warning("Failed caching organization %s (%s)", ein, type(exc).__name__)
+        return years
+
     def generate_report(self, table, columns, rows, ein):
         source = "Google Sheets"
         for row in rows:
@@ -144,7 +206,6 @@ class BulkCategories:
                 self.write(sheet_id, pending[middle:], source)
                 return
             self.record([item[0] for item in pending], "failed", str(exc))
-
         else:
             self.record(unchanged, "successful")
             self.record(updated, "updated")
@@ -157,11 +218,13 @@ class BulkCategories:
         columns = table.columns()
         next_column = max(len(table.header), max(map(len, table.rows), default=0))
         headers = {}
-        if CATEGORY_COLUMN in columns:
+        if "Category" in columns:
+            category = columns["Category"]
+        elif CATEGORY_COLUMN in columns:
             category = columns[CATEGORY_COLUMN]
         else:
             category = next_column
-            headers[category] = CATEGORY_COLUMN
+            headers[category] = "Category"
             next_column += 1
         ein_column = None
         if company_source:
@@ -170,20 +233,21 @@ class BulkCategories:
             else:
                 ein_column = next_column
                 headers[ein_column] = EIN_COLUMN
+                next_column += 1
         changes, unchanged = [], []
         for item in pending:
             row, identity, label = item[:3]
-            ein_value = item[3] if company_source else None
+            ein_value = item[3] if company_source and len(item) > 3 else None
             try:
                 current = (company_identity(table, row, columns) if company_source
                            else normalize_ein(table.value(row, columns["ein"]), from_sheet=True))
             except (IndexError, KeyError, SpreadsheetError):
                 current = None
             if current != identity:
-                field = "company name and location" if company_source else "EIN"
+                field = "company details" if company_source else "EIN"
                 raise SpreadsheetError(f"Worksheet row no longer matches its original {field}", 409)
             if table.protected(row + 1, category):
-                raise SpreadsheetError("Worksheet Categories cell is controlled by a formula", 409)
+                raise SpreadsheetError("Worksheet Category cell is controlled by a formula", 409)
             row_changed = False
             if not same_value(table.value(row, category), label):
                 changes.append(CellChange(row, category, label))
@@ -211,20 +275,31 @@ class BulkCategories:
             source = Source(source.source_type, source.reference, titles[0])
         table = retry(lambda: self.sheet.google.read(source))
         columns = table.columns()
-        if not set(COMPANY_FIELDS) <= columns.keys():
-            raise SpreadsheetError("The company worksheet requires Company, Company City, and Company State columns")
+        if not ({"Company", "Company Name for Emails", "Email"} & columns.keys()):
+            raise SpreadsheetError("The company worksheet requires Company, Company Name for Emails, or Email columns")
         listed = [row for row, values in enumerate(table.rows)
                   if any(value not in (None, "") for value in values)]
         with self.lock:
             self.current["total"] = len(listed)
         groups = defaultdict(list)
+        has_extra_cols = bool({"Company Name for Emails", "Email", "City", "State", "Company Address", "Website"} & columns.keys())
         for row in listed:
             identity = company_identity(table, row, columns)
-            if all(identity):
+            has_org_hint = any(identity[:3])
+            has_city = bool(identity[3] or identity[4])
+            has_state = bool(identity[5] or identity[6])
+            valid_row = has_org_hint if has_extra_cols else (bool(identity[0]) and has_city and has_state)
+            if valid_row:
                 groups[identity].append(row)
             else:
-                missing = ", ".join(field for field, value in zip(COMPANY_FIELDS, identity) if not value)
-                self.record([row], "skipped", f"Missing worksheet fields: {missing}")
+                missing = [
+                    name for name, val in zip(
+                        ("Company", "Company City", "Company State"),
+                        (identity[0] or identity[1] or identity[2], identity[4] or identity[3], identity[6] or identity[5]),
+                    )
+                    if not val
+                ]
+                self.record([row], "skipped", f"Missing worksheet fields: {', '.join(missing)}")
 
         histories = {}
         pending = []
@@ -232,15 +307,30 @@ class BulkCategories:
             if index % COMPANY_BATCH_SIZE == 0 and pending:
                 self.write(table.sheet_id, pending, source)
                 pending.clear()
+            (company, email_company, email, city, comp_city,
+             state, comp_state, address, country, website, annual_revenue) = identity
             try:
-                matches = retry(lambda: find_eins(*identity))
+                if any((email_company, email, city, state, address, country, website, annual_revenue)):
+                    matches = retry(lambda: find_eins(
+                        company, comp_city, comp_state,
+                        email_company=email_company,
+                        email=email,
+                        alt_city=city,
+                        alt_state=state,
+                        address=address,
+                        country=country,
+                        website=website,
+                        annual_revenue=annual_revenue,
+                    ))
+                else:
+                    matches = retry(lambda: find_eins(company, comp_city, comp_state))
                 if len(matches) != 1:
                     reason = "Multiple public organizations match" if matches else "No matching public organization"
                     self.record(rows, "unavailable", reason)
                     continue
                 ein = next(iter(matches))
                 if ein not in histories:
-                    histories[ein] = history(retry(lambda: fetch_filings(ein)))
+                    histories[ein] = self.get_or_fetch_history(ein, identity)
                 years = histories[ein]
                 classification = classify(years, self.sheet.growth_min, self.sheet.deficit_years)
                 if classification.classification not in {"growth", "low", "deficit"}:
@@ -249,10 +339,11 @@ class BulkCategories:
                     self.record(rows, "unavailable", reason)
                     continue
                 label = CATEGORY_LABELS[classification.classification]
+                formatted_ein = format_ein(ein)
             except SpreadsheetError as exc:
                 self.record(rows, "failed", str(exc))
                 continue
-            pending.extend((row, identity, label, ein) for row in rows)
+            pending.extend((row, identity, label, formatted_ein) for row in rows)
             while len(pending) >= COMPANY_BATCH_SIZE:
                 self.write(table.sheet_id, pending[:COMPANY_BATCH_SIZE], source)
                 del pending[:COMPANY_BATCH_SIZE]
@@ -319,3 +410,4 @@ class BulkCategories:
                 self.current.update(status="failed", error=(
                     str(exc) if isinstance(exc, SpreadsheetError) else "The category run could not be completed."
                 ))
+    
