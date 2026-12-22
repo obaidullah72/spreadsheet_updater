@@ -25,6 +25,7 @@ ALL_COMPANY_COLUMNS = (
     "Company Address", "Country", "Website", "Annual Revenue",
 )
 EIN_COLUMN = "EIN"
+NOT_AVAILABLE = "Not Available"
 
 
 def format_ein(ein: str) -> str:
@@ -207,8 +208,10 @@ class BulkCategories:
                 return
             self.record([item[0] for item in pending], "failed", str(exc))
         else:
-            self.record(unchanged, "successful")
-            self.record(updated, "updated")
+            available_unchanged = [item[0] for item in pending if item[0] in unchanged and item[2] != NOT_AVAILABLE]
+            available_updated = [item[0] for item in pending if item[0] in updated and item[2] != NOT_AVAILABLE]
+            self.record(available_unchanged, "successful")
+            self.record(available_updated, "updated")
 
     def write_current(self, sheet_id, pending, company_source=None):
         source = company_source or self.sheet.source
@@ -327,8 +330,13 @@ class BulkCategories:
                 if len(matches) != 1:
                     reason = "Multiple public organizations match" if matches else "No matching public organization"
                     self.record(rows, "unavailable", reason)
+                    pending.extend((row, identity, NOT_AVAILABLE, NOT_AVAILABLE) for row in rows)
+                    while len(pending) >= COMPANY_BATCH_SIZE:
+                        self.write(table.sheet_id, pending[:COMPANY_BATCH_SIZE], source)
+                        del pending[:COMPANY_BATCH_SIZE]
                     continue
                 ein = next(iter(matches))
+                formatted_ein = format_ein(ein)
                 if ein not in histories:
                     histories[ein] = self.get_or_fetch_history(ein, identity)
                 years = histories[ein]
@@ -337,9 +345,12 @@ class BulkCategories:
                     reason = (classification.summary if any(year.net_income is not None for year in years)
                               else "Matched organization has no usable public financial figures")
                     self.record(rows, "unavailable", reason)
+                    pending.extend((row, identity, NOT_AVAILABLE, formatted_ein) for row in rows)
+                    while len(pending) >= COMPANY_BATCH_SIZE:
+                        self.write(table.sheet_id, pending[:COMPANY_BATCH_SIZE], source)
+                        del pending[:COMPANY_BATCH_SIZE]
                     continue
                 label = CATEGORY_LABELS[classification.classification]
-                formatted_ein = format_ein(ein)
             except SpreadsheetError as exc:
                 self.record(rows, "failed", str(exc))
                 continue
@@ -395,6 +406,10 @@ class BulkCategories:
                     reason = ("No usable financial figures in stored, worksheet, or public filings"
                               if generate_reports else "No stored filings with an identifiable fiscal year")
                     self.record(rows, "unavailable", reason)
+                    pending.extend((row, ein, NOT_AVAILABLE) for row in rows)
+                    while len(pending) >= BATCH_SIZE:
+                        self.write(table.sheet_id, pending[:BATCH_SIZE])
+                        del pending[:BATCH_SIZE]
                     continue
                 pending.extend((row, ein, label) for row in rows)
                 while len(pending) >= BATCH_SIZE:
@@ -410,4 +425,3 @@ class BulkCategories:
                 self.current.update(status="failed", error=(
                     str(exc) if isinstance(exc, SpreadsheetError) else "The category run could not be completed."
                 ))
-    
