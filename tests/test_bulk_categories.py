@@ -32,7 +32,7 @@ def test_bulk_categories_by_company_updates_only_unique_matches(monkeypatch):
     def write(source, table, changes, *, preserve_formulas, headers):
         assert source.sheet_name == "Contacts"
         assert preserve_formulas
-        assert headers == {4: "Categories", 5: "EIN", 6: "Financial Summary"}
+        assert headers == {4: "EIN"}
         writes.extend((change.row, change.column, change.value) for change in changes)
 
     def unavailable_database():
@@ -60,8 +60,10 @@ def test_bulk_categories_by_company_updates_only_unique_matches(monkeypatch):
     assert {"row": 6, "outcome": "skipped", "reason": "Missing worksheet fields: Company City"} in result["issues"]
     assert len(lookups) == 3
     assert writes == [
-        (0, 4, "Cash Deficit"), (0, 5, "010000003"), (0, 6, "FY2024: Rev $100, Exp $120, Net -$20"),
-        (1, 4, "Cash Deficit"), (1, 5, "010000003"), (1, 6, "FY2024: Rev $100, Exp $120, Net -$20"),
+        (0, 3, "Cash Deficit"), (0, 4, "01-0000003"),
+        (1, 3, "Cash Deficit"), (1, 4, "01-0000003"),
+        (2, 3, "Not Available"), (2, 4, "Not Available"),
+        (3, 3, "Not Available"), (3, 4, "Not Available"),
     ]
 
 
@@ -88,7 +90,7 @@ def test_bulk_categories_by_company_assigns_low_cash_and_skips_insufficient_data
         return {"historical_filings": [{"tax_year": 2024, "total_revenue": 100, "total_expenses": 90}]}
 
     def write(source, table, changes, *, preserve_formulas, headers):
-        assert headers == {3: "Categories", 4: "EIN", 5: "Financial Summary"}
+        assert headers == {3: "Category", 4: "EIN"}
         writes.extend((change.row, change.column, change.value) for change in changes)
 
     def unavailable_database():
@@ -112,8 +114,9 @@ def test_bulk_categories_by_company_assigns_low_cash_and_skips_insufficient_data
     assert (result["updated"], result["unavailable"]) == (1, 1)
     assert writes == [
         (0, 3, "Low"),
-        (0, 4, "010000010"),
-        (0, 5, "FY2023: Rev $100, Exp $90, Net +$10 | FY2024: Rev $100, Exp $90, Net +$10 (+0.0% YoY)"),
+        (0, 4, "01-0000010"),
+        (1, 3, "Not Available"),
+        (1, 4, "01-0000011"),
     ]
 
 
@@ -209,6 +212,8 @@ def test_bulk_categories_across_batches(monkeypatch):
         expected = before.copy()
         if index != 1 and (index < 205 or index == 209):
             expected[category_column] = "Growth"
+        elif index in (207, 208):
+            expected[category_column] = "Not Available"
         assert after == expected
 
 
@@ -306,7 +311,7 @@ def test_report_run_uses_worksheet_then_public_filings(monkeypatch):
     assert run["reports_generated"] == 2
     assert run["unavailable"] == run["failed"] == 1
     assert public_eins == ["010000003", "120000004", "120000005"]
-    assert [row[3] for row in table.rows] == ["Cash Deficit", "Cash Deficit", "Growth", "Growth", "Prior", "Prior"]
+    assert [row[3] for row in table.rows] == ["Cash Deficit", "Cash Deficit", "Growth", "Growth", "Not Available", "Prior"]
     assert [row[-1] for row in table.rows] == ["Keep"] * 6
     assert [report["source"] for report in run["reports"]] == ["Google Sheets", "ProPublica"]
     assert run["reports"][1]["rows"] == [4, 5]
