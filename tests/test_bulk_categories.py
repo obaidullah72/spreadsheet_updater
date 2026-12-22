@@ -32,7 +32,7 @@ def test_bulk_categories_by_company_updates_only_unique_matches(monkeypatch):
     def write(source, table, changes, *, preserve_formulas, headers):
         assert source.sheet_name == "Contacts"
         assert preserve_formulas
-        assert headers == {4: "Categories"}
+        assert headers == {4: "EIN"}
         writes.extend((change.row, change.column, change.value) for change in changes)
 
     def unavailable_database():
@@ -59,7 +59,65 @@ def test_bulk_categories_by_company_updates_only_unique_matches(monkeypatch):
     assert (result["updated"], result["unavailable"], result["skipped"]) == (2, 2, 1)
     assert {"row": 6, "outcome": "skipped", "reason": "Missing worksheet fields: Company City"} in result["issues"]
     assert len(lookups) == 3
-    assert writes == [(0, 4, "Deficit"), (1, 4, "Deficit")]
+    assert writes == [
+        (0, 3, "Cash Deficit"), (0, 4, "01-0000003"),
+        (1, 3, "Cash Deficit"), (1, 4, "01-0000003"),
+        (2, 3, "Not Available"), (2, 4, "Not Available"),
+        (3, 3, "Not Available"), (3, 4, "Not Available"),
+    ]
+
+
+def test_bulk_categories_by_company_assigns_low_cash_and_skips_insufficient_data(monkeypatch):
+    app = create_app(Settings(_env_file=None, database_url="postgresql://localhost/test", api_key=None,
+                              google_spreadsheet_id="test", google_worksheet_name="Org"))
+    bulk = app.state.bulk_categories
+    table = GoogleTable(
+        ["Company", "Company City", "Company State"],
+        [["Steady Org", "Albany", "NY"], ["Single Year Org", "Albany", "NY"]],
+        1, [],
+    )
+    writes = []
+
+    def search(name, city, state):
+        return {"Steady Org": {"010000010"}, "Single Year Org": {"010000011"}}[name]
+
+    def filings(ein):
+        if ein == "010000010":
+            return {"historical_filings": [
+                {"tax_year": 2023, "total_revenue": 100, "total_expenses": 90},
+                {"tax_year": 2024, "total_revenue": 100, "total_expenses": 90},
+            ]}
+        return {"historical_filings": [{"tax_year": 2024, "total_revenue": 100, "total_expenses": 90}]}
+
+    def write(source, table, changes, *, preserve_formulas, headers):
+        assert headers == {3: "Category", 4: "EIN"}
+        writes.extend((change.row, change.column, change.value) for change in changes)
+
+    def unavailable_database():
+        raise SpreadsheetError("PostgreSQL operation failed", 500)
+
+    monkeypatch.setattr(bulk.database, "transaction", unavailable_database)
+    monkeypatch.setattr(bulk.sheet.google, "grid_titles", lambda reference: ["Org"])
+    monkeypatch.setattr(bulk.sheet.google, "read", lambda source: table)
+    monkeypatch.setattr(bulk.sheet.google, "write", write)
+    monkeypatch.setattr("app.services.bulk_categories.find_eins", search)
+    monkeypatch.setattr("app.services.bulk_categories.fetch_filings", filings)
+
+    base = "/api/v1/organizations/bulk-categories"
+    with TestClient(app) as client:
+        result = client.post(base + "/company").json()
+        deadline = monotonic() + 5
+        while result["status"] == "running" and monotonic() < deadline:
+            result = client.get(f"{base}/{result['id']}").json()
+
+    assert result["status"] == "completed"
+    assert (result["updated"], result["unavailable"]) == (1, 1)
+    assert writes == [
+        (0, 3, "Low"),
+        (0, 4, "01-0000010"),
+        (1, 3, "Not Available"),
+        (1, 4, "01-0000011"),
+    ]
 
 
 def test_bulk_categories_across_batches(monkeypatch):
@@ -154,6 +212,8 @@ def test_bulk_categories_across_batches(monkeypatch):
         expected = before.copy()
         if index != 1 and (index < 205 or index == 209):
             expected[category_column] = "Growth"
+        elif index in (207, 208):
+            expected[category_column] = "Not Available"
         assert after == expected
 
 
@@ -251,7 +311,7 @@ def test_report_run_uses_worksheet_then_public_filings(monkeypatch):
     assert run["reports_generated"] == 2
     assert run["unavailable"] == run["failed"] == 1
     assert public_eins == ["010000003", "120000004", "120000005"]
-    assert [row[3] for row in table.rows] == ["Deficit", "Deficit", "Growth", "Growth", "Prior", "Prior"]
+    assert [row[3] for row in table.rows] == ["Cash Deficit", "Cash Deficit", "Growth", "Growth", "Not Available", "Prior"]
     assert [row[-1] for row in table.rows] == ["Keep"] * 6
     assert [report["source"] for report in run["reports"]] == ["Google Sheets", "ProPublica"]
     assert run["reports"][1]["rows"] == [4, 5]

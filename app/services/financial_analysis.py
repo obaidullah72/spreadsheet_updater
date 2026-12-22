@@ -237,3 +237,29 @@ class FinancialAnalysis:
                 growth_min_pct=self.growth_min, sustained_deficit_years=self.deficit_years,
             ),
         )
+def _fmt_money(amount: float | None) -> str:
+    if amount is None:
+        return "N/A"
+    sign = "-" if amount < 0 else ""
+    val = abs(amount)
+    if val >= 1_000_000:
+        return f"{sign}${val / 1_000_000:.2f}M"
+    if val >= 1_000:
+        return f"{sign}${val / 1_000:.1f}K"
+    return f"{sign}${val:,.0f}"
+
+
+def yearly_summary(rows: list[FinancialYear], max_years: int = 4) -> str:
+    valid = [r for r in rows if r.revenue is not None or r.expenses is not None]
+    recent = valid[-max_years:] if max_years > 0 else valid
+    parts = []
+    for row in recent:
+        net_str = ""
+        if row.net_income is not None:
+            prefix = "+" if row.net_income >= 0 else ""
+            net_str = f", Net {prefix}{_fmt_money(row.net_income)}"
+        growth_str = f" ({row.revenue_growth_pct:+.1f}% YoY)" if row.revenue_growth_pct is not None else ""
+        parts.append(
+            f"FY{row.financial_year}: Rev {_fmt_money(row.revenue)}, Exp {_fmt_money(row.expenses)}{net_str}{growth_str}"
+        )
+    return " | ".join(parts)
